@@ -4,6 +4,9 @@
     "max_subagents": 10
   },
   "main": {
+    "cursor": {
+      "args": []
+    },
     "claude": {
       "args": []
     },
@@ -43,6 +46,13 @@
       ],
       "after_start": [],
       "use": "Codex. Work one line of reasoning carries: a feature or module, a refactor inside one area, run-fail-fix against a test or build."
+    },
+    {
+      "name": "cursor",
+      "kind": "cursor",
+      "args": ["--mode", "ask", "--model", "auto"],
+      "after_start": [],
+      "use": "Cursor Agent in Ask mode for read-only investigation."
     },
     {
       "name": "kimi",

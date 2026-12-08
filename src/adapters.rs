@@ -9,7 +9,7 @@ const CODEX_HOOK_BLOCKER: &str = "Codex asks to trust a hook; your user opens co
 const KIMI_FALLBACK_MODEL: &str = "kimi-code/k3.1-pro";
 
 pub fn instructions_flag(kind: &str) -> bool {
-    !matches!(kind, "kimi" | "agy")
+    !matches!(kind, "kimi" | "agy" | "cursor")
 }
 
 pub fn needs_marker(kind: &str) -> bool {
@@ -47,7 +47,7 @@ pub fn launch_args(
         "codex" => {
             let mut args = Vec::with_capacity(base.len() + 3);
             if !base.iter().any(|a| a == "--no-daemon") {
-                args.push("--no-daemon".into());
+                args.extend(["-c".into(), "features.daemon_auto_start=false".into()]);
             }
             args.extend_from_slice(base);
             if !identity.is_empty() {
@@ -100,6 +100,9 @@ pub fn startup_gate(
             }
         }
         "codex" => {
+            if screen.contains("Hooks need review") && screen.contains("Continue without trusting") {
+                return Some(("skip unreviewed hooks", &[&["esc"]]));
+            }
             if screen.contains("Update now") && screen.contains("Skip") {
                 return Some(("upgrade", &[&["2"], &["enter"]]));
             }
@@ -139,6 +142,9 @@ pub fn startup_gate(
 
 pub fn blocker(kind: &str, screen: &str) -> &'static str {
     if kind == "codex" {
+        if screen.contains("Hooks need review") && screen.contains("Continue without trusting") {
+            return "";
+        }
         let lc = screen.to_ascii_lowercase();
         if lc.contains("hook needs review")
             || lc.contains("hooks need review")
@@ -444,7 +450,7 @@ mod tests {
         assert!(joined.contains("--append-system-prompt id-text"));
 
         let x_args = launch_args("codex", &["--approve-for-me".into()], "id-text", "", "");
-        assert_eq!(x_args[0], "--no-daemon");
+        assert_eq!(&x_args[..2], &["-c", "features.daemon_auto_start=false"]);
         assert!(x_args.join(" ").contains(r#"developer_instructions="id-text""#));
 
         // Codex update dialog must always choose "2. Skip".

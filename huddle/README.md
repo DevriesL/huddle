@@ -136,7 +136,9 @@ stopping, and the CLI's own reviewer judges risky actions (Kimi, which has no
 reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on Windows
 or `~/.config/huddle` on macOS and Linux to change them, add your
 own (for example a Codex profile on a specific model and reasoning effort), or
-change the limits (by default 4 live subagents per agent, 10 in total).
+change the limits (by default 4 live subagents per agent, 10 in total). Set `limits.max_subagents` to 0 to disable the total cap while retaining the per-parent cap.
+
+The `cursor` profile launches `cursor-agent` in Ask mode and reads the reply from its local conversation transcript.
 `huddle profiles` shows what your agents see.
 
 ## Commands

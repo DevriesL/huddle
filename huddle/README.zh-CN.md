@@ -158,6 +158,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
   审查、Grok 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会先问。想换一种
   运行方式，修改 profile 的参数即可。
 
+Cursor profile 通过 `cursor-agent` 的 Ask 模式派发只读任务，并从本地会话记录回收回复。将 `limits.max_subagents` 设为 0 可以关闭总上限，每个父代理仍受 `max_children` 限制。
+
 ## 排查问题
 
 运行 `huddle doctor`，它发现的每个问题都附带修复命令。常见情况见

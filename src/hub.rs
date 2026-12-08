@@ -86,6 +86,7 @@ fn map_app_word(app: &str) -> &'static str {
         "kimi" | "kimi-code" | "kimi-cli" => "kimi",
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
+        "cursor" | "cursor-agent" => "cursor",
         _ => "",
     }
 }
@@ -105,6 +106,7 @@ fn map_argv0(argv0: &str) -> &'static str {
         "kimi" | "kimi-code" => "kimi",
         "grok" => "grok",
         "agy" => "agy",
+        "cursor-agent" => "cursor",
         _ => "",
     }
 }
