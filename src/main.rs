@@ -113,7 +113,7 @@ fn main() {
         "tell" => run_tell(rest),
         "ask" => run_ask(rest),
         "reply" => run_reply(rest),
-        "claude" | "codex" | "kimi" | "grok" | "agy" | "cursor" => run_start_main(cmd, rest),
+        "claude" | "codex" | "kimi" | "grok" | "agy" => run_start_main(cmd, rest),
         "_startup" => run_herdr_hook("startup"),
         "_detected" => run_herdr_hook("detected"),
         "_closed" => run_herdr_hook("closed"),
@@ -174,7 +174,7 @@ fn is_local_command(cmd: &str) -> bool {
     )
 }
 
-const CODEX_SHARED_SERVER_MSG: &str = "huddle: this Codex session gives its commands no herdr-app terminal (HC_TERMINAL_ID is unset), so huddle cannot tell which agent you are. If this Codex runs in herdr-app, its session is running in Codex's shared background server: start Codex with -c features.daemon_auto_start=false (or ask your user to turn off Codex's background server) and restart this Codex.";
+const CODEX_SHARED_SERVER_MSG: &str = "huddle: this Codex session gives its commands no herdr-app terminal (HC_TERMINAL_ID is unset), so huddle cannot tell which agent you are. If this Codex runs in herdr-app, its session is running in Codex's shared background server: start Codex with --no-daemon (or ask your user to turn off Codex's background server) and restart this Codex.";
 
 fn check_codex_shared_server() -> Result<(), &'static str> {
     let inside = env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty())
@@ -218,7 +218,7 @@ commands:
   peek NAME [-n LINES]                            show a subagent's screen
   answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
   <cli> [-C DIR] [-n NAME] [--profile P] [--session herdr-app|NAME] [prompt...]
-                                                  start a main agent (claude, codex, kimi, grok, agy, cursor)
+                                                  start a main agent (claude, codex, kimi, grok, agy)
   mcp-url                                         print the MCP URL with auth token in the path
   mcp                                             stdio-to-HTTP JSON-RPC bridge for desktop MCP clients
 ";

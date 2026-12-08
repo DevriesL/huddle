@@ -4,9 +4,6 @@
     "max_subagents": 10
   },
   "main": {
-    "cursor": {
-      "args": []
-    },
     "claude": {
       "args": []
     },
@@ -50,9 +47,9 @@
     {
       "name": "cursor",
       "kind": "cursor",
-      "args": ["--mode", "ask", "--model", "auto"],
+      "args": ["--auto-review", "--model", "auto"],
       "after_start": [],
-      "use": "Cursor Agent in Ask mode for read-only investigation."
+      "use": "Cursor Agent with Smart Auto review for implementing focused changes and checking them against tests."
     },
     {
       "name": "kimi",

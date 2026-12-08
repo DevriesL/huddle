@@ -106,7 +106,14 @@ fn map_argv0(argv0: &str) -> &'static str {
         "kimi" | "kimi-code" => "kimi",
         "grok" => "grok",
         "agy" => "agy",
-        "cursor-agent" => "cursor",
+        "agent" | "cursor-agent" if config::find_cli("cursor").is_some_and(|path| {
+            let candidate = if Path::new(argv0).is_absolute() {
+                Some(PathBuf::from(argv0))
+            } else {
+                config::look_path(argv0)
+            };
+            path.canonicalize().is_ok_and(|resolved| candidate.and_then(|p| p.canonicalize().ok()).as_ref() == Some(&resolved))
+        }) => "cursor",
         _ => "",
     }
 }
