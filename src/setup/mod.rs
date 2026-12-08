@@ -1,3 +1,4 @@
+mod cursor_hooks;
 pub mod doctor;
 pub mod selftest;
 pub mod service;
@@ -620,6 +621,7 @@ pub enum StepAction {
         kind: &'static str,
     },
     RelinkHerdrPlugin(PathBuf),
+    CursorHooks { path: PathBuf, install: bool },
     CodexDaemonOff,
     StopCodexDaemon(PathBuf),
     AddRule {
@@ -1299,6 +1301,14 @@ pub fn plan_install(env: &Env) -> PlanResult {
             .push("Codex background server setting: codex is not installed".into());
     }
 
+    let cursor_hooks = env.home.join(".cursor/hooks.json");
+    if env.os != "windows" && env.find_hc().is_some() && env.cli_installed("cursor")
+        && cursor_hooks::update(&cursor_hooks, true, false).unwrap_or(true)
+    {
+        res.push(format!("register Cursor status hooks for herdr-app in {}", cursor_hooks.display()),
+            StepAction::CursorHooks { path: cursor_hooks, install: true });
+    }
+
     // 7. Permission allow rules
     if env.cli_installed("claude") && !rule_present(&env.claude_settings_path(), CLAUDE_RULE) {
         let p = env.claude_settings_path();
@@ -1621,6 +1631,12 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
         );
     }
 
+    let cursor_hooks = env.home.join(".cursor/hooks.json");
+    if cursor_hooks::update(&cursor_hooks, false, false).unwrap_or(false) {
+        res.push(format!("remove huddle's Cursor status hooks from {}", cursor_hooks.display()),
+            StepAction::CursorHooks { path: cursor_hooks, install: false });
+    }
+
     // 7. Permission allow rules
     if rule_present(&env.claude_settings_path(), CLAUDE_RULE) {
         let p = env.claude_settings_path();
@@ -1802,6 +1818,10 @@ fn execute_action(env: &Env, action: StepAction) -> Result<Option<String>, Strin
             if code != 0 {
                 return Err(format!("codex daemon stop: {out}"));
             }
+            Ok(None)
+        }
+        StepAction::CursorHooks { path, install } => {
+            cursor_hooks::update(&path, install, true)?;
             Ok(None)
         }
         StepAction::AddRule { path, rule } => {

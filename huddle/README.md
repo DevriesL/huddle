@@ -142,6 +142,9 @@ Set `limits.max_subagents` to 0 to remove the total cap and keep the per-parent 
 
 The `cursor` subagent profile uses Cursor Agent's Smart Auto review and
 automatic model selection. Huddle reads replies from its local transcript.
+On macOS and Linux, `huddle install` adds Cursor lifecycle hooks when hc
+is installed so herdr-app can display the agent and track its turns.
+Restart an already-open Cursor session to load the hooks.
 
 ## Commands
 
