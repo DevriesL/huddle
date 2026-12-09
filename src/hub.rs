@@ -106,14 +106,6 @@ fn map_argv0(argv0: &str) -> &'static str {
         "kimi" | "kimi-code" => "kimi",
         "grok" => "grok",
         "agy" => "agy",
-        "agent" | "cursor-agent" if config::find_cli("cursor").is_some_and(|path| {
-            let candidate = if Path::new(argv0).is_absolute() {
-                Some(PathBuf::from(argv0))
-            } else {
-                config::look_path(argv0)
-            };
-            path.canonicalize().is_ok_and(|resolved| candidate.and_then(|p| p.canonicalize().ok()).as_ref() == Some(&resolved))
-        }) => "cursor",
         _ => "",
     }
 }
@@ -824,7 +816,7 @@ impl Hub {
         all: &BTreeMap<String, TermRecord>,
     ) -> Result<TermRecord, crate::backend::BackendError> {
         let kind = detect_kind(&rec);
-        if kind.is_empty() {
+        if !config::MAIN_KINDS.contains(&kind) {
             return Ok(rec);
         }
 
@@ -1888,7 +1880,7 @@ fn in_scope(a: &AgentRecord, scope: &str) -> bool {
 
 fn needs_adoption(rec: &TermRecord) -> bool {
     let kind = detect_kind(rec);
-    if kind.is_empty() {
+    if !config::MAIN_KINDS.contains(&kind) {
         return false;
     }
     let tier = rec.labels.get(LABEL_TIER).map(String::as_str).unwrap_or("");
@@ -1916,6 +1908,10 @@ pub fn to_agent_record(rec: &TermRecord) -> Option<AgentRecord> {
     let mut kind = rec.labels.get(LABEL_KIND).cloned().unwrap_or_default();
     if tier == "main" {
         let detected = detect_kind(rec);
+        if (!kind.is_empty() && !config::MAIN_KINDS.contains(&kind.as_str()))
+            || (!detected.is_empty() && !config::MAIN_KINDS.contains(&detected)) {
+            return None;
+        }
         if detected.is_empty() {
             let managed = rec
                 .labels
@@ -2112,6 +2108,22 @@ mod tests {
         let mut taken = BTreeSet::new();
         taken.insert("huddle-claude".to_string());
         assert_eq!(unique_main_id("huddle-claude", &taken), "huddle-claude-2");
+    }
+
+    #[test]
+    fn cursor_is_only_visible_to_huddle_as_a_labeled_subagent() {
+        let mut rec = TermRecord {
+            state: "live".into(), reported: true, has_status: true,
+            status_app: "cursor-agent".into(), ..Default::default()
+        };
+        assert!(!needs_adoption(&rec));
+        assert!(to_agent_record(&rec).is_none());
+        rec.labels.insert(LABEL_ID.into(), "probe".into());
+        rec.labels.insert(LABEL_KIND.into(), "cursor".into());
+        rec.labels.insert(LABEL_TIER.into(), "main".into());
+        assert!(to_agent_record(&rec).is_none());
+        rec.labels.insert(LABEL_TIER.into(), "sub".into());
+        assert_eq!(to_agent_record(&rec).unwrap().kind, "cursor");
     }
 
     #[test]

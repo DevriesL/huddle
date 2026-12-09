@@ -160,7 +160,7 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 
 Cursor 子 agent 使用 Smart Auto 审查和自动模型选择，huddle 从本地会话记录读取回复。
 在装有 hc 的 macOS 和 Linux 上，`huddle install` 会为 Cursor 注册状态钩子，
-让 Herdr GUI 显示子 agent 并跟踪任务进度。已打开的 Cursor 会话需要重新启动以加载钩子。
+让 herdr-app 显示子 agent 并跟踪任务进度。已打开的 Cursor 会话需要重新启动以加载钩子。
 
 将 `limits.max_subagents` 设为 0 可关闭总上限，每个父 agent 仍受 `max_children` 限制。
 

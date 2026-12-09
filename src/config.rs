@@ -313,21 +313,19 @@ fn opt_str_array(
 /// Locates the executable for a supported CLI kind on PATH or known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
     if kind == "cursor" {
-        return ["cursor-agent", "agent"].iter().filter_map(|name| find_executable(name))
-            .find(|path| is_cursor_cli(path));
+        return ["cursor-agent", "agent"].iter()
+            .filter_map(|name| find_executable(name))
+            .filter_map(|path| path.canonicalize().ok())
+            .find(|real| is_cursor_executable(real));
     }
     find_executable(kind)
 }
 
-fn is_cursor_cli(path: &Path) -> bool {
-    // Both Cursor and Grok Build may install the same command aliases.
-    if let Ok(real) = path.canonicalize() {
-        if real.components().any(|c| c.as_os_str() == "cursor-agent") {
-            return true;
-        }
-    }
-    std::process::Command::new(path).arg("--help").output().is_ok_and(|o|
-        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Start the Cursor Agent"))
+// Cursor installs both aliases into cursor-agent/versions/<version>/cursor-agent.
+fn is_cursor_executable(real: &Path) -> bool {
+    matches!(real.file_name().and_then(|s| s.to_str()), Some("cursor-agent" | "cursor-agent.exe"))
+        && real.parent().and_then(Path::parent)
+            .is_some_and(|dir| dir.ends_with(Path::new("cursor-agent").join("versions")))
 }
 
 fn find_executable(kind: &str) -> Option<PathBuf> {
@@ -412,6 +410,13 @@ mod tests {
         let d = env::temp_dir().join(format!("huddle-cfg-{tag}-{}", random_hex(4)));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn recognizes_only_cursor_install_layout() {
+        assert!(is_cursor_executable(Path::new("share/cursor-agent/versions/v1/cursor-agent")));
+        assert!(!is_cursor_executable(Path::new("bin/cursor-agent")));
+        assert!(!is_cursor_executable(Path::new(".grok/bin/agent-host")));
     }
 
     #[test]
