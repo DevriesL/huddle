@@ -159,6 +159,12 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
   审查、Grok 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会先问。想换一种
   运行方式，修改 profile 的参数即可。
 
+Cursor 子 agent 使用 Smart Auto 审查和自动模型选择，huddle 从本地会话记录读取回复。
+在装有 hc 的 macOS 和 Linux 上，`huddle install` 会为 Cursor 注册状态钩子，
+让 herdr-app 显示子 agent 并跟踪任务进度。已打开的 Cursor 会话需要重新启动以加载钩子。
+
+将 `limits.max_subagents` 设为 0 可关闭总上限，每个父 agent 仍受 `max_children` 限制。
+
 ## 排查问题
 
 运行 `huddle doctor`，它发现的每个问题都附带修复命令。常见情况见

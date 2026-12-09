@@ -45,6 +45,13 @@
       "use": "Codex. Work one line of reasoning carries: a feature or module, a refactor inside one area, run-fail-fix against a test or build."
     },
     {
+      "name": "cursor",
+      "kind": "cursor",
+      "args": ["--auto-review", "--model", "auto"],
+      "after_start": [],
+      "use": "Cursor Agent with Smart Auto review for implementing focused changes and checking them against tests."
+    },
+    {
       "name": "kimi",
       "kind": "kimi",
       "args": [

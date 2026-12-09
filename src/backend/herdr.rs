@@ -349,17 +349,19 @@ impl HerdrBackend {
             owned.push("--".into());
             owned.extend(cli_args.iter().cloned());
         }
-        let mut child = Command::new(&self.bin)
-            .args(&owned)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| BackendError::Other(format!("herdr agent start: {e}")))?;
-
+        let spawn = || {
+            Command::new(&self.bin)
+                .args(&owned)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| BackendError::Other(format!("herdr agent start: {e}")))
+        };
+        let mut child = spawn()?;
         let begun = Instant::now();
         let hard_deadline = begun + Duration::from_secs(75);
-        loop {
+        'wait_for_start: loop {
             match child.try_wait() {
                 Ok(Some(_)) => {
                     let out = child
@@ -376,6 +378,11 @@ impl HerdrBackend {
                             if let Some(Value::Object(err_obj)) = env.get("error") {
                                 let code = obj_str(err_obj, "code").unwrap_or_default();
                                 let msg = obj_str(err_obj, "message").unwrap_or_default();
+                                if code == "agent_pane_busy" && begun.elapsed() < Duration::from_secs(3) {
+                                    thread::sleep(Duration::from_millis(200));
+                                    child = spawn()?;
+                                    continue 'wait_for_start;
+                                }
                                 if code == "agent_not_ready"
                                     || msg.to_ascii_lowercase().contains("timed out")
                                 {

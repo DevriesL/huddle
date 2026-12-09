@@ -1,6 +1,6 @@
 ---
 name: huddle
-description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy) talk to each other and run subagents of any of those CLIs. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, or when a piece of work suits a subagent on another CLI. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
+description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy) talk to each other and run subagents of those CLIs or Cursor Agent. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, or when a piece of work suits a subagent on another CLI. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
 ---
 
 # huddle
