@@ -7,6 +7,7 @@ mod config;
 mod daemon;
 mod http;
 mod hub;
+mod i18n;
 mod ipc;
 mod mcp;
 mod messages;
@@ -56,9 +57,10 @@ impl From<String> for CliErr {
 }
 
 fn main() {
+    let l = i18n::detect();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        print_usage(&mut io::stderr());
+        let _ = io::stderr().write_all(l.usage_text().as_bytes());
         process::exit(2);
     }
 
@@ -66,7 +68,7 @@ fn main() {
     let rest = &args[2..];
 
     if !is_local_command(cmd) && !cmd.starts_with('-') {
-        if let Err(msg) = check_codex_shared_server() {
+        if let Err(msg) = check_codex_shared_server(&*l) {
             eprintln!("{msg}");
             process::exit(1);
         }
@@ -77,57 +79,53 @@ fn main() {
             println!("{}", version::version());
             Ok(())
         }
-        "install" => run_install(rest),
-        "uninstall" => run_uninstall(rest),
-        "doctor" => run_doctor(rest),
+        "install" => run_install(rest, &*l),
+        "uninstall" => run_uninstall(rest, &*l),
+        "doctor" => run_doctor(rest, &*l),
         "selftest" => run_selftest(rest),
         "up" => {
-            println!(
-                "huddle up is no longer needed; the huddle daemon starts automatically (run: huddle status)"
-            );
+            println!("{}", l.up_deprecated());
             Ok(())
         }
         "attach" => {
-            println!(
-                "huddle attach is no longer needed; open herdr-app to view your agents (or run: herdr session attach for legacy herdr)"
-            );
+            println!("{}", l.attach_deprecated());
             Ok(())
         }
         "daemon" => daemon::run(version::version(), rest.iter().any(|a| a == "--service"))
             .map_err(CliErr::Msg),
-        "status" => run_status(),
-        "agents" => run_agents(),
-        "profiles" => run_profiles(rest),
-        "spawn" => run_spawn(rest),
-        "send" => run_send(rest),
-        "wait" => run_wait(rest),
-        "result" => run_result(rest),
-        "steer" => run_steer(rest),
-        "stop" => run_stop(rest),
-        "close" => run_close(rest),
-        "ls" => run_ls(rest),
-        "peek" => run_peek(rest),
-        "answer" => run_answer(rest),
-        "me" => run_me(rest),
-        "rename" => run_rename(rest),
-        "peers" => run_peers(rest, false),
-        "find" => run_peers(rest, true),
-        "tell" => run_tell(rest),
-        "ask" => run_ask(rest),
-        "reply" => run_reply(rest),
-        "claude" | "codex" | "kimi" | "grok" | "agy" => run_start_main(cmd, rest),
+        "status" => run_status(&*l),
+        "agents" => run_agents(&*l),
+        "profiles" => run_profiles(rest, &*l),
+        "spawn" => run_spawn(rest, &*l),
+        "send" => run_send(rest, &*l),
+        "wait" => run_wait(rest, &*l),
+        "result" => run_result(rest, &*l),
+        "steer" => run_steer(rest, &*l),
+        "stop" => run_stop(rest, &*l),
+        "close" => run_close(rest, &*l),
+        "ls" => run_ls(rest, &*l),
+        "peek" => run_peek(rest, &*l),
+        "answer" => run_answer(rest, &*l),
+        "me" => run_me(rest, &*l),
+        "rename" => run_rename(rest, &*l),
+        "peers" => run_peers(rest, false, &*l),
+        "find" => run_peers(rest, true, &*l),
+        "tell" => run_tell(rest, &*l),
+        "ask" => run_ask(rest, &*l),
+        "reply" => run_reply(rest, &*l),
+        "claude" | "codex" | "kimi" | "grok" | "agy" => run_start_main(cmd, rest, &*l),
         "_startup" => run_herdr_hook("startup"),
         "_detected" => run_herdr_hook("detected"),
         "_closed" => run_herdr_hook("closed"),
         "mcp-url" => run_mcp_url(),
         "mcp" => mcp::run_stdio_bridge().map_err(CliErr::Msg),
         "help" | "-h" | "--help" => {
-            print_usage(&mut io::stdout());
+            let _ = io::stdout().write_all(l.usage_text().as_bytes());
             Ok(())
         }
         _ => {
-            eprintln!("unknown subcommand {cmd:?}\n");
-            print_usage(&mut io::stderr());
+            eprint!("{}", l.unknown_subcommand(cmd));
+            let _ = io::stderr().write_all(l.usage_text().as_bytes());
             process::exit(2);
         }
     };
@@ -176,59 +174,16 @@ fn is_local_command(cmd: &str) -> bool {
     )
 }
 
-const CODEX_SHARED_SERVER_MSG: &str = "huddle: this Codex session gives its commands no herdr-app terminal (HC_TERMINAL_ID is unset), so huddle cannot tell which agent you are. If this Codex runs in herdr-app, its session is running in Codex's shared background server: start Codex with --no-daemon (or ask your user to turn off Codex's background server) and restart this Codex.";
 
-fn check_codex_shared_server() -> Result<(), &'static str> {
+fn check_codex_shared_server(l: &dyn i18n::Lang) -> Result<(), String> {
     let inside = env::var_os("HC_TERMINAL_ID").is_some_and(|v| !v.is_empty())
         || env::var_os("HERDR_PANE_ID").is_some_and(|v| !v.is_empty())
         || env::var_os("HUDDLE_ID").is_some_and(|v| !v.is_empty());
     let has_codex_thread = env::var_os("CODEX_THREAD_ID").is_some_and(|v| !v.is_empty());
     if !inside && has_codex_thread {
-        return Err(CODEX_SHARED_SERVER_MSG);
+        return Err(l.codex_shared_server_msg().to_string());
     }
     Ok(())
-}
-
-const USAGE_TEXT: &str = "\
-usage: huddle <command> [args]
-
-commands:
-  version                                         print huddle version
-  install [--yes]                                 set up huddle, daemon service, CLI rules, and desktop MCP
-  uninstall [--yes] [--purge]                     undo huddle install (--purge also removes config dir)
-  doctor                                          check install, daemon, backends, CLIs, and desktop MCP
-  selftest [clis...] [--backend hc|herdr] [--keep] run one subagent turn per installed CLI
-  daemon                                          run the huddle daemon in the foreground
-  status                                          show daemon status (starts daemon if not running)
-  agents                                          list live terminals/agents
-  me [--name X] [--charter X] [--doing X] [--json] show or set your name, charter and what you are doing
-  rename <agent> <new-name>                       rename a main agent (from your own terminal)
-  peers [words...] [--json]                       list main agents and their charters
-  find <words...> [--json]                        find main agents matching words
-  tell [--replace] <to> [text...]                 send a one-way message to a main agent
-  ask <to> [text...] [--no-wait] [--timeout S] [--replace]
-                                                  ask a main agent and wait for its reply
-  reply <qid> [text...]                           answer a question addressed to you
-  profiles [--json]                               list installed subagent profiles
-  spawn <profile> -n NAME [-d DESC] [-C DIR] [--no-wait] [--timeout S] [prompt...]
-                                                  start a subagent and run turn 1
-  send NAME [--no-wait] [--timeout S] [prompt...] run the next turn on a subagent
-  wait NAME [--timeout S]                         wait for a subagent's current turn
-  result NAME [N | --turn N]                      print a subagent's saved turn output
-  steer NAME [text...]                            add a note to a subagent mid-turn
-  stop NAME                                       interrupt a subagent's running turn
-  close NAME                                      end and remove a subagent
-  ls [--json]                                     list your live subagents
-  peek NAME [-n LINES]                            show a subagent's screen
-  answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
-  <cli> [-C DIR] [-n NAME] [--profile P] [--session herdr-app|NAME] [prompt...]
-                                                  start a main agent (claude, codex, kimi, grok, agy)
-  mcp-url                                         print the MCP URL with auth token in the path
-  mcp                                             stdio-to-HTTP JSON-RPC bridge for desktop MCP clients
-";
-
-fn print_usage(w: &mut dyn Write) {
-    let _ = w.write_all(USAGE_TEXT.as_bytes());
 }
 
 fn format_uptime(secs: i64) -> String {
@@ -286,32 +241,32 @@ fn parse_timeout(cmd: &str, raw: &str, positive_only: bool) -> Result<f64, CliEr
     }
 }
 
-fn run_status() -> Result<(), CliErr> {
+fn run_status(l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let st: StatusResult = client::call::<(), StatusResult>(OP_STATUS, None)?;
-    println!("pid:     {}", st.pid);
-    println!("version: {}", st.version);
-    println!("uptime:  {}", format_uptime(st.uptime_seconds));
-    println!("socket:  {}", st.socket_path);
-    println!("mcp:     {}", st.mcp_url);
+    println!("{}{}", l.status_pid(), st.pid);
+    println!("{}{}", l.status_version(), st.version);
+    println!("{}{}", l.status_uptime(), format_uptime(st.uptime_seconds));
+    println!("{}{}", l.status_socket(), st.socket_path);
+    println!("{}{}", l.status_mcp(), st.mcp_url);
     Ok(())
 }
 
-fn run_agents() -> Result<(), CliErr> {
+fn run_agents(l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let res: AgentsResult = client::call::<(), AgentsResult>(OP_AGENTS, None)?;
     if res.agents.is_empty() {
-        println!("No live agents.");
+        println!("{}", l.no_live_agents());
         return Ok(());
     }
 
     let mut rows: Vec<Vec<String>> = Vec::with_capacity(res.agents.len() + 1);
     rows.push(vec![
-        "ADDRESS".into(),
-        "NAME".into(),
-        "PROGRAM".into(),
-        "FOLDER".into(),
-        "STATUS".into(),
-        "DOING".into(),
-        "PARENT".into(),
+        l.col_address().into(),
+        l.col_name().into(),
+        l.col_program().into(),
+        l.col_folder().into(),
+        l.col_status().into(),
+        l.col_doing().into(),
+        l.col_parent().into(),
     ]);
     for a in &res.agents {
         rows.push(vec![
@@ -328,7 +283,7 @@ fn run_agents() -> Result<(), CliErr> {
     Ok(())
 }
 
-fn run_profiles(args: &[String]) -> Result<(), CliErr> {
+fn run_profiles(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut want_json = false;
     for arg in args {
         match arg.as_str() {
@@ -355,7 +310,7 @@ fn run_profiles(args: &[String]) -> Result<(), CliErr> {
         return Ok(());
     }
     if res.profiles.is_empty() {
-        println!("(no profiles)");
+        println!("{}", l.no_profiles());
         return Ok(());
     }
     for p in &res.profiles {
@@ -364,7 +319,7 @@ fn run_profiles(args: &[String]) -> Result<(), CliErr> {
     Ok(())
 }
 
-fn run_me(args: &[String]) -> Result<(), CliErr> {
+fn run_me(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut charter: Option<String> = None;
     let mut doing: Option<String> = None;
     let mut name: Option<String> = None;
@@ -407,14 +362,14 @@ fn run_me(args: &[String]) -> Result<(), CliErr> {
         return Ok(());
     }
     if rec.tier == "sub" {
-        println!("{}", format_sub(&rec));
+        println!("{}", format_sub(&rec, l));
     } else {
-        println!("{}", format_main(&rec, &rec.id, false));
+        println!("{}", format_main(&rec, &rec.id, false, l));
     }
     Ok(())
 }
 
-fn run_rename(args: &[String]) -> Result<(), CliErr> {
+fn run_rename(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     const USAGE: &str = "usage: huddle rename <agent> <new-name>";
     if args.first().is_some_and(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
@@ -428,11 +383,11 @@ fn run_rename(args: &[String]) -> Result<(), CliErr> {
         name: name.clone(),
     };
     let rec: AgentRecord = client::call(OP_RENAME, Some(&req))?;
-    eprintln!("[huddle] {agent} is now {}", rec.id);
+    eprintln!("{}", l.renamed(agent, &rec.id));
     Ok(())
 }
 
-fn run_peers(args: &[String], require_query: bool) -> Result<(), CliErr> {
+fn run_peers(args: &[String], require_query: bool, l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut want_json = false;
     let mut query: Vec<String> = Vec::new();
     let cmd_name = if require_query { "find" } else { "peers" };
@@ -480,30 +435,28 @@ fn run_peers(args: &[String], require_query: bool) -> Result<(), CliErr> {
         return Ok(());
     }
     if res.agents.is_empty() {
-        println!("(no main agents)");
+        println!("{}", l.no_main_agents());
         return Ok(());
     }
     let show_session = res.scope.is_empty();
     for a in &res.agents {
-        println!("{}", format_main(a, &res.you, show_session));
+        println!("{}", format_main(a, &res.you, show_session, l));
     }
     Ok(())
 }
 
-const TELL_USAGE: &str = "usage: huddle tell [--replace] <to> [text...]";
-
-fn run_tell(args: &[String]) -> Result<(), CliErr> {
+fn run_tell(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let replace = args.first().is_some_and(|a| a == "--replace");
     let args = &args[replace as usize..];
     if args.is_empty() {
-        return Err(exit_usage(TELL_USAGE));
+        return Err(exit_usage(l.tell_usage()));
     }
     if args[0] == "-h" || args[0] == "--help" {
-        println!("{TELL_USAGE}");
+        println!("{}", l.tell_usage());
         return Ok(());
     }
     let to = args[0].clone();
-    let text = read_message_text(&args[1..])?;
+    let text = read_message_text(&args[1..], l)?;
 
     let req = TellArgs {
         to,
@@ -511,28 +464,22 @@ fn run_tell(args: &[String]) -> Result<(), CliErr> {
         replace: replace.then_some(true),
     };
     let res: TellResult = client::call(OP_TELL, Some(&req))?;
-    eprintln!(
-        "[huddle] message for {} queued{}; it arrives when {} is idle and its input box is empty",
-        res.to,
-        replace_note(replace, res.replaced),
-        res.to
-    );
+    let note = replace_note_str(replace, res.replaced, l);
+    eprintln!("{}", l.tell_queued(&res.to, &note));
     Ok(())
 }
 
-fn replace_note(asked: bool, replaced: bool) -> &'static str {
+fn replace_note_str(asked: bool, replaced: bool, l: &dyn i18n::Lang) -> String {
     if replaced {
-        " in place of your earlier one"
+        l.replace_note_replaced().to_string()
     } else if asked {
-        " (no earlier message of yours was still waiting)"
+        l.replace_note_no_earlier().to_string()
     } else {
-        ""
+        l.replace_note_none().to_string()
     }
 }
 
-const ASK_USAGE: &str = "usage: huddle ask <to> [text...] [--no-wait] [--timeout S] [--replace]";
-
-fn run_ask(args: &[String]) -> Result<(), CliErr> {
+fn run_ask(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut no_wait = false;
     let mut replace = false;
     let mut timeout_sec: f64 = 0.0;
@@ -553,7 +500,7 @@ fn run_ask(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--timeout=") {
             timeout_sec = parse_timeout("ask", raw, false)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("{ASK_USAGE}");
+            println!("{}", l.ask_usage());
             return Ok(());
         } else if arg.starts_with('-') && pos.is_empty() {
             return Err(unknown_flag("ask", arg));
@@ -564,11 +511,11 @@ fn run_ask(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() {
-        return Err(exit_usage(ASK_USAGE));
+        return Err(exit_usage(l.ask_usage()));
     }
 
     let to = pos[0].clone();
-    let text = read_message_text(&pos[1..])?;
+    let text = read_message_text(&pos[1..], l)?;
     let req = AskArgs {
         to,
         text,
@@ -590,65 +537,43 @@ fn run_ask(args: &[String]) -> Result<(), CliErr> {
 
     if let Some(by) = &res.replaced_by {
         if by.is_empty() {
-            eprintln!(
-                "[huddle] question {} was replaced by your later message before {} saw it; it gets no reply",
-                res.id, res.to
-            );
+            eprintln!("{}", l.ask_replaced_by_empty(&res.id, &res.to));
         } else {
-            eprintln!(
-                "[huddle] question {} was replaced by {by} before {} saw it; the reply will come to {by}",
-                res.id, res.to
-            );
+            eprintln!("{}", l.ask_replaced_by(&res.id, by, &res.to));
         }
         return Ok(());
     }
     if res.queued {
-        eprintln!(
-            "[huddle] question {} for {} queued{}; the reply will be delivered to you",
-            res.id,
-            res.to,
-            replace_note(replace, res.replaced)
-        );
+        let note = replace_note_str(replace, res.replaced, l);
+        eprintln!("{}", l.ask_queued(&res.id, &res.to, &note));
         return Ok(());
     }
     if res.timed_out {
-        eprintln!(
-            "[huddle] no reply from {} yet; it will be delivered to you when it comes ({})",
-            res.to, res.id
-        );
-        return Err(CliErr::Exit {
-            code: EXIT_TIMEOUT,
-            msg: String::new(),
-        });
+        eprintln!("{}", l.ask_timed_out(&res.to, &res.id));
+        return Err(CliErr::Exit { code: EXIT_TIMEOUT, msg: String::new() });
     }
-
-    eprintln!("[huddle] reply from {} to {}:", res.to, res.id);
+    eprintln!("{}", l.ask_reply_header(&res.to, &res.id));
     println!("{}", res.reply);
     Ok(())
 }
 
-fn run_reply(args: &[String]) -> Result<(), CliErr> {
+fn run_reply(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     if args.is_empty() {
-        return Err(exit_usage("usage: huddle reply <qid> [text...]"));
+        return Err(exit_usage(l.reply_usage()));
     }
     if args[0] == "-h" || args[0] == "--help" {
-        println!("usage: huddle reply <qid> [text...]");
+        println!("{}", l.reply_usage());
         return Ok(());
     }
     let id = args[0].clone();
-    let text = read_message_text(&args[1..])?;
-
+    let text = read_message_text(&args[1..], l)?;
     let res: ReplyResult = client::call(OP_REPLY, Some(&ReplyArgs { id, text }))?;
-    let target = if res.from.is_empty() {
-        "caller"
-    } else {
-        res.from.as_str()
-    };
-    eprintln!("[huddle] reply to {} sent to {target}", res.id);
+    let target = if res.from.is_empty() { "caller" } else { res.from.as_str() };
+    eprintln!("{}", l.reply_sent(&res.id, target));
     Ok(())
 }
 
-fn run_spawn(args: &[String]) -> Result<(), CliErr> {
+fn run_spawn(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut name = String::new();
     let mut desc = String::new();
     let mut dir = String::new();
@@ -679,7 +604,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--timeout=") {
             timeout_sec = parse_timeout("spawn", raw, false)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--no-wait] [--timeout S] [prompt...|stdin]");
+            println!("{}", l.spawn_usage());
             return Ok(());
         } else if arg.starts_with('-') && pos.len() <= 1 {
             return Err(unknown_flag("spawn", arg));
@@ -690,10 +615,10 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() || name.is_empty() {
-        return Err(exit_usage("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--no-wait] [--timeout S] [prompt...|stdin]"));
+        return Err(exit_usage(l.spawn_usage()));
     }
     let profile = pos[0].clone();
-    let prompt = read_message_text(&pos[1..])?;
+    let prompt = read_message_text(&pos[1..], l)?;
     let req = SpawnArgs {
         profile,
         name,
@@ -715,16 +640,13 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
         client::call_long(OP_SPAWN, Some(&req))?
     };
     if out.status == "queued" {
-        eprintln!(
-            "[huddle] {} starting; its answer will be delivered to you",
-            out.name
-        );
+        eprintln!("{}", l.spawn_queued(&out.name));
         return Ok(());
     }
-    handle_turn_outcome(out)
+    handle_turn_outcome(out, l)
 }
 
-fn run_send(args: &[String]) -> Result<(), CliErr> {
+fn run_send(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut no_wait = false;
     let mut timeout_sec: f64 = 0.0;
     let mut pos: Vec<String> = Vec::new();
@@ -742,7 +664,7 @@ fn run_send(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--timeout=") {
             timeout_sec = parse_timeout("send", raw, false)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle send NAME [--no-wait] [--timeout S] [prompt...|stdin]");
+            println!("{}", l.send_usage());
             return Ok(());
         } else if arg.starts_with('-') && pos.len() <= 1 {
             return Err(unknown_flag("send", arg));
@@ -753,10 +675,10 @@ fn run_send(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() {
-        return Err(exit_usage("usage: huddle send NAME [--no-wait] [--timeout S] [prompt...|stdin]"));
+        return Err(exit_usage(l.send_usage()));
     }
     let name = pos[0].clone();
-    let prompt = read_message_text(&pos[1..])?;
+    let prompt = read_message_text(&pos[1..], l)?;
     let req = SendArgs {
         name,
         prompt,
@@ -775,16 +697,13 @@ fn run_send(args: &[String]) -> Result<(), CliErr> {
         client::call_long(OP_SEND, Some(&req))?
     };
     if out.status == "queued" {
-        eprintln!(
-            "[huddle] turn {} for {} queued; its answer will be delivered to you",
-            out.turn, out.name
-        );
+        eprintln!("{}", l.send_queued(out.turn, &out.name));
         return Ok(());
     }
-    handle_turn_outcome(out)
+    handle_turn_outcome(out, l)
 }
 
-fn run_wait(args: &[String]) -> Result<(), CliErr> {
+fn run_wait(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut timeout_sec: f64 = 0.0;
     let mut pos: Vec<String> = Vec::new();
 
@@ -796,7 +715,7 @@ fn run_wait(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--timeout=") {
             timeout_sec = parse_timeout("wait", raw, false)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle wait NAME [--timeout S]");
+            println!("{}", l.wait_usage());
             return Ok(());
         } else if arg.starts_with('-') {
             return Err(unknown_flag("wait", arg));
@@ -807,7 +726,7 @@ fn run_wait(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.len() != 1 {
-        return Err(exit_usage("usage: huddle wait NAME [--timeout S]"));
+        return Err(exit_usage(l.wait_usage()));
     }
 
     let req = WaitArgs {
@@ -820,18 +739,15 @@ fn run_wait(args: &[String]) -> Result<(), CliErr> {
     };
     util::install_stop_signal();
     let out: TurnOutcome = client::call_long(OP_WAIT, Some(&req))?;
-    handle_turn_outcome(out)
+    handle_turn_outcome(out, l)
 }
 
-fn handle_turn_outcome(out: TurnOutcome) -> Result<(), CliErr> {
+fn handle_turn_outcome(out: TurnOutcome, l: &dyn i18n::Lang) -> Result<(), CliErr> {
     match out.status.as_str() {
         "blocked" => {
             eprintln!(
-                "[huddle] {} is blocked at a dialog:\n{}\n\nAnswer with: huddle answer {} <keys>   then resume waiting with: huddle wait {}",
-                out.name,
-                out.screen.as_deref().unwrap_or(""),
-                out.name,
-                out.name
+                "{}",
+                l.blocked(&out.name, out.screen.as_deref().unwrap_or(""))
             );
             Err(CliErr::Exit {
                 code: subagents::EXIT_BLOCKED as i32,
@@ -839,10 +755,7 @@ fn handle_turn_outcome(out: TurnOutcome) -> Result<(), CliErr> {
             })
         }
         "timeout" => {
-            eprintln!(
-                "[huddle] {} is still on turn {}; resume waiting with: huddle wait {}",
-                out.name, out.turn, out.name
-            );
+            eprintln!("{}", l.still_on_turn(&out.name, out.turn));
             Err(CliErr::Exit {
                 code: EXIT_TIMEOUT,
                 msg: String::new(),
@@ -850,10 +763,7 @@ fn handle_turn_outcome(out: TurnOutcome) -> Result<(), CliErr> {
         }
         _ => {
             let took = out.took.as_deref().unwrap_or("");
-            let mut msg = format!(
-                "[huddle] {} turn {}: {} after {took}.",
-                out.name, out.turn, out.status
-            );
+            let mut msg = l.turn_outcome(&out.name, out.turn, &out.status, took);
             if let Some(ref note) = out.note {
                 if !note.is_empty() {
                     msg.push(' ');
@@ -873,7 +783,7 @@ fn handle_turn_outcome(out: TurnOutcome) -> Result<(), CliErr> {
     }
 }
 
-fn run_result(args: &[String]) -> Result<(), CliErr> {
+fn run_result(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut turn_n: i64 = 0;
     let mut pos: Vec<String> = Vec::new();
 
@@ -885,7 +795,7 @@ fn run_result(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--turn=") {
             turn_n = parse_pos_int("result", "--turn", raw)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle result NAME [N | --turn N]");
+            println!("{}", l.result_usage());
             return Ok(());
         } else if arg.starts_with('-') {
             return Err(unknown_flag("result", arg));
@@ -896,7 +806,7 @@ fn run_result(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() || pos.len() > 2 {
-        return Err(exit_usage("usage: huddle result NAME [N | --turn N]"));
+        return Err(exit_usage(l.result_usage()));
     }
     if pos.len() == 2 {
         turn_n = parse_pos_int("result", "turn", &pos[1])?;
@@ -911,27 +821,27 @@ fn run_result(args: &[String]) -> Result<(), CliErr> {
     Ok(())
 }
 
-fn run_steer(args: &[String]) -> Result<(), CliErr> {
+fn run_steer(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     if args.is_empty() {
-        return Err(exit_usage("usage: huddle steer NAME [text...|stdin]"));
+        return Err(exit_usage(l.steer_usage()));
     }
     if args[0] == "-h" || args[0] == "--help" {
-        println!("usage: huddle steer NAME [text...|stdin]");
+        println!("{}", l.steer_usage());
         return Ok(());
     }
     let name = args[0].clone();
-    let text = read_message_text(&args[1..])?;
+    let text = read_message_text(&args[1..], l)?;
     let _: EmptyResult = client::call(OP_STEER, Some(&SteerArgs { name, text }))?;
     Ok(())
 }
 
-fn run_stop(args: &[String]) -> Result<(), CliErr> {
+fn run_stop(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     if args.len() != 1 || args[0] == "-h" || args[0] == "--help" {
         if args.first().is_some_and(|a| a == "-h" || a == "--help") {
-            println!("usage: huddle stop NAME");
+            println!("{}", l.stop_usage());
             return Ok(());
         }
-        return Err(exit_usage("usage: huddle stop NAME"));
+        return Err(exit_usage(l.stop_usage()));
     }
     let _: EmptyResult = client::call(
         OP_STOP,
@@ -939,14 +849,11 @@ fn run_stop(args: &[String]) -> Result<(), CliErr> {
             name: args[0].clone(),
         }),
     )?;
-    eprintln!(
-        "[huddle] interrupted {}; shell commands it started may keep running",
-        args[0]
-    );
+    eprintln!("{}", l.interrupted(&args[0]));
     Ok(())
 }
 
-fn run_peek(args: &[String]) -> Result<(), CliErr> {
+fn run_peek(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut lines: i64 = 30;
     let mut pos: Vec<String> = Vec::new();
 
@@ -979,12 +886,12 @@ fn run_peek(args: &[String]) -> Result<(), CliErr> {
             lines: Some(lines),
         }),
     )?;
-    println!("{}", format_sub(&res.agent));
+    println!("{}", format_sub(&res.agent, l));
     println!("{}", res.screen);
     Ok(())
 }
 
-fn run_answer(args: &[String]) -> Result<(), CliErr> {
+fn run_answer(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut text = String::new();
     let mut pos: Vec<String> = Vec::new();
 
@@ -999,7 +906,7 @@ fn run_answer(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(v) = arg.strip_prefix("--text=") {
             text = v.into();
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle answer NAME [keys...] [--text T]");
+            println!("{}", l.answer_usage());
             return Ok(());
         } else if arg.starts_with('-') && pos.is_empty() {
             return Err(unknown_flag("answer", arg));
@@ -1010,7 +917,7 @@ fn run_answer(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() {
-        return Err(exit_usage("usage: huddle answer NAME [keys...] [--text T]"));
+        return Err(exit_usage(l.answer_usage()));
     }
 
     let keys = pos[1..].to_vec();
@@ -1034,13 +941,13 @@ fn parse_pos_int(cmd: &str, label: &str, raw: &str) -> Result<i64, CliErr> {
     }
 }
 
-fn run_close(args: &[String]) -> Result<(), CliErr> {
+fn run_close(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     if args.len() != 1 || args[0] == "-h" || args[0] == "--help" {
         if args.first().is_some_and(|a| a == "-h" || a == "--help") {
-            println!("usage: huddle close NAME");
+            println!("{}", l.close_usage());
             return Ok(());
         }
-        return Err(exit_usage("usage: huddle close NAME"));
+        return Err(exit_usage(l.close_usage()));
     }
     let res: CloseResult = client::call(
         OP_CLOSE,
@@ -1048,17 +955,17 @@ fn run_close(args: &[String]) -> Result<(), CliErr> {
             name: args[0].clone(),
         }),
     )?;
-    eprintln!("[huddle] closed {}", res.id);
+    eprintln!("{}", l.closed(&res.id));
     Ok(())
 }
 
-fn run_ls(args: &[String]) -> Result<(), CliErr> {
+fn run_ls(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut want_json = false;
     for arg in args {
         match arg.as_str() {
             "--json" => want_json = true,
             "-h" | "--help" => {
-                println!("usage: huddle ls [--json]");
+                println!("{}", l.ls_usage());
                 return Ok(());
             }
             _ => return Err(unexpected_arg("ls", arg)),
@@ -1075,16 +982,16 @@ fn run_ls(args: &[String]) -> Result<(), CliErr> {
         return Ok(());
     }
     if res.subagents.is_empty() {
-        println!("(no subagents)");
+        println!("{}", l.no_subagents());
         return Ok(());
     }
     for s in &res.subagents {
-        println!("{}", format_sub(s));
+        println!("{}", format_sub(s, l));
     }
     Ok(())
 }
 
-fn run_start_main(cli: &str, args: &[String]) -> Result<(), CliErr> {
+fn run_start_main(cli: &str, args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut dir = String::new();
     let mut name = String::new();
     let mut profile = String::new();
@@ -1166,8 +1073,8 @@ fn run_start_main(cli: &str, args: &[String]) -> Result<(), CliErr> {
 
     let res: StartMainResult =
         client::call_with_timeout(OP_START_MAIN, Some(&req), Some(Duration::from_secs(135)), false)?;
-    println!("id:      {}", res.agent);
-    println!("address: {}", res.address);
+    println!("{}{}", l.start_main_id(), res.agent);
+    println!("{}{}", l.start_main_address(), res.address);
     Ok(())
 }
 
@@ -1220,7 +1127,7 @@ fn find_json_string_key(v: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn read_message_text(parts: &[String]) -> Result<String, CliErr> {
+fn read_message_text(parts: &[String], l: &dyn i18n::Lang) -> Result<String, CliErr> {
     if !parts.is_empty() {
         return Ok(parts.join(" "));
     }
@@ -1236,17 +1143,17 @@ fn read_message_text(parts: &[String]) -> Result<String, CliErr> {
     }
     Err(CliErr::Exit {
         code: 1,
-        msg: "huddle: give the text as an argument or on stdin (heredoc)".into(),
+        msg: l.give_text_on_stdin().into(),
     })
 }
 
-fn run_install(args: &[String]) -> Result<(), CliErr> {
+fn run_install(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let mut yes = false;
     for a in args {
         match a.as_str() {
             "--yes" | "-y" => yes = true,
             "-h" | "--help" => {
-                println!("usage: huddle install [--yes]");
+                println!("{}", l.install_usage());
                 return Ok(());
             }
             _ => return Err(unknown_flag("install", a)),
@@ -1256,24 +1163,21 @@ fn run_install(args: &[String]) -> Result<(), CliErr> {
     let stdin = io::stdin();
     let mut r = stdin.lock();
     let (mut out, mut err) = (io::stdout(), io::stderr());
-    let code = setup::run_install(&env, yes, util::is_stdin_tty(), &mut r, &mut out, &mut err);
+    let code = setup::run_install(&env, l, yes, util::is_stdin_tty(), &mut r, &mut out, &mut err);
     if code != 0 {
-        return Err(CliErr::Exit {
-            code,
-            msg: String::new(),
-        });
+        return Err(CliErr::Exit { code, msg: String::new() });
     }
     Ok(())
 }
 
-fn run_uninstall(args: &[String]) -> Result<(), CliErr> {
+fn run_uninstall(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     let (mut yes, mut purge) = (false, false);
     for a in args {
         match a.as_str() {
             "--yes" | "-y" => yes = true,
             "--purge" => purge = true,
             "-h" | "--help" => {
-                println!("usage: huddle uninstall [--yes] [--purge]");
+                println!("{}", l.uninstall_usage());
                 return Ok(());
             }
             _ => return Err(unknown_flag("uninstall", a)),
@@ -1283,40 +1187,26 @@ fn run_uninstall(args: &[String]) -> Result<(), CliErr> {
     let stdin = io::stdin();
     let mut r = stdin.lock();
     let (mut out, mut err) = (io::stdout(), io::stderr());
-    let code = setup::run_uninstall(
-        &env,
-        yes,
-        purge,
-        util::is_stdin_tty(),
-        &mut r,
-        &mut out,
-        &mut err,
-    );
+    let code = setup::run_uninstall(&env, l, yes, purge, util::is_stdin_tty(), &mut r, &mut out, &mut err);
     if code != 0 {
-        return Err(CliErr::Exit {
-            code,
-            msg: String::new(),
-        });
+        return Err(CliErr::Exit { code, msg: String::new() });
     }
     Ok(())
 }
 
-fn run_doctor(args: &[String]) -> Result<(), CliErr> {
+fn run_doctor(args: &[String], l: &dyn i18n::Lang) -> Result<(), CliErr> {
     for a in args {
         if a == "-h" || a == "--help" {
-            println!("usage: huddle doctor");
+            println!("{}", l.doctor_usage());
             return Ok(());
         }
         return Err(unexpected_arg("doctor", a));
     }
     let env = setup::Env::from_process()?;
     let mut out = io::stdout();
-    let code = setup::doctor::run_doctor(&env, &mut out);
+    let code = setup::doctor::run_doctor(&env, l, &mut out);
     if code != 0 {
-        return Err(CliErr::Exit {
-            code,
-            msg: String::new(),
-        });
+        return Err(CliErr::Exit { code, msg: String::new() });
     }
     Ok(())
 }
@@ -1365,9 +1255,9 @@ fn run_mcp_url() -> Result<(), CliErr> {
     Ok(())
 }
 
-fn format_main(rec: &AgentRecord, you: &str, show_session: bool) -> String {
+fn format_main(rec: &AgentRecord, you: &str, show_session: bool, l: &dyn i18n::Lang) -> String {
     let you_suffix = if !you.is_empty() && rec.id == you {
-        " (you)"
+        l.you_suffix()
     } else {
         ""
     };
@@ -1383,25 +1273,26 @@ fn format_main(rec: &AgentRecord, you: &str, show_session: bool) -> String {
         )
     };
     if !rec.charter.is_empty() {
-        out.push_str("\n    charter: ");
+        out.push_str(l.charter_label());
         out.push_str(&rec.charter);
     }
     if !rec.doing.is_empty() {
-        out.push_str("\n    doing:   ");
+        out.push_str(l.doing_label());
         out.push_str(&rec.doing);
     }
     out
 }
 
-fn format_sub(rec: &AgentRecord) -> String {
+fn format_sub(rec: &AgentRecord, l: &dyn i18n::Lang) -> String {
     let turn_state = match rec.turn {
         Some(ref t) if t.n > 0 => format!(
-            "turn {} {} {}",
+            "{} {} {} {}",
+            l.turn_label(),
             t.n,
             t.status,
             t.took.as_deref().unwrap_or("")
         ),
-        _ => "no turn".to_string(),
+        _ => l.no_turn().to_string(),
     };
     let mut out = format!(
         "{}  [{}, {}]  {turn_state}",
@@ -1414,7 +1305,7 @@ fn format_sub(rec: &AgentRecord) -> String {
         out.push_str(&rec.description);
     }
     if !rec.doing.is_empty() {
-        out.push_str("\n    doing: ");
+        out.push_str(l.doing_short_label());
         out.push_str(&rec.doing);
     }
     out

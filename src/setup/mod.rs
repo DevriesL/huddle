@@ -1364,6 +1364,7 @@ pub fn plan_install(env: &Env) -> PlanResult {
 
 pub fn run_install(
     env: &Env,
+    l: &dyn crate::i18n::Lang,
     yes: bool,
     is_tty: bool,
     stdin: &mut dyn BufRead,
@@ -1371,39 +1372,32 @@ pub fn run_install(
     stderr: &mut dyn Write,
 ) -> i32 {
     let Some(ref src) = env.skill_source else {
-        let _ = writeln!(
-            stderr,
-            "huddle install: cannot locate skill folder containing agents.json (set HUDDLE_SKILL_DIR or run from the huddle skill folder)."
-        );
+        let _ = writeln!(stderr, "{}", l.install_no_skill_dir());
         return 1;
     };
     #[cfg(windows)]
     if !env.platform_binary_in(src).with_file_name("huddle-startup.exe").is_file() {
-        let _ = writeln!(stderr, "huddle install: missing huddle-startup.exe. Extract the Windows release ZIP or build with --features windows-startup.");
+        let _ = writeln!(stderr, "{}", l.install_missing_startup_exe());
         return 1;
     }
     if env.find_hc().is_none() && env.find_herdr().is_none() {
-        let _ = writeln!(
-            stderr,
-            "huddle install: neither hc (herdr-app) nor herdr is installed. Install herdr-app or herdr first."
-        );
+        let _ = writeln!(stderr, "{}", l.install_no_backend());
         return 1;
     }
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
-        let _ = writeln!(
-            stderr,
-            "huddle install: none of claude, codex, kimi, grok or agy is installed; install a coding agent first."
-        );
+        let _ = writeln!(stderr, "{}", l.install_no_cli());
         return 1;
     }
     if let Some(newer) = env.other_newer_copy(src) {
         let _ = writeln!(
             stderr,
-            "huddle install: {} holds a newer huddle ({}) than this one ({}); run {} install instead.",
-            newer.display(),
-            version_of(&newer),
-            env.version,
-            env.launcher_in(&newer).display()
+            "{}",
+            l.install_newer_exists(
+                &newer.display().to_string(),
+                &version_of(&newer),
+                &env.version,
+                &env.launcher_in(&newer).display().to_string(),
+            )
         );
         return 1;
     }
@@ -1412,28 +1406,28 @@ pub fn run_install(
     let plan = plan_install(env);
 
     if plan.steps.is_empty() {
-        let _ = writeln!(stdout, "huddle {} is installed; nothing to do.", env.version);
-        print_list(stdout, "Note:", &plan.notes);
-        print_not_applicable(stdout, &plan.not_applicable);
+        let _ = writeln!(stdout, "{}", l.install_already_done(&env.version));
+        print_list(stdout, l.install_note_label(), &plan.notes);
+        print_not_applicable(stdout, l.install_skipped_label(), &plan.not_applicable);
         return 0;
     }
 
     let task = if !before.is_empty() && before != env.version {
-        format!("update huddle {before} to {}", env.version)
+        l.install_task_update(&before, &env.version)
     } else {
-        format!("install huddle {}", env.version)
+        l.install_task_install(&env.version)
     };
-    let _ = writeln!(stdout, "huddle install will {task}:");
+    let _ = writeln!(stdout, "{}", l.install_will(&task));
     for (i, s) in plan.steps.iter().enumerate() {
         let _ = writeln!(stdout, "  {}. {}", i + 1, s.description);
     }
-    print_list(stdout, "Note:", &plan.notes);
-    print_not_applicable(stdout, &plan.not_applicable);
+    print_list(stdout, l.install_note_label(), &plan.notes);
+    print_not_applicable(stdout, l.install_skipped_label(), &plan.not_applicable);
 
-    if !confirm_prompt(yes, is_tty, stdin, stdout, stderr) {
+    if !confirm_prompt(yes, is_tty, stdin, stdout, stderr, l) {
         return 2;
     }
-    let code = run_steps(env, plan.steps, stdout, stderr);
+    let code = run_steps(env, plan.steps, stdout, stderr, l);
     if code != 0 {
         return code;
     }
@@ -1444,31 +1438,20 @@ pub fn run_install(
         .is_some_and(|d| path_contains_dir(&env.path_env, d));
     if !before.is_empty() && on_path {
         if before != env.version {
-            let _ = writeln!(
-                stdout,
-                "\nhuddle is updated to {}. Your profiles, charters, and MCP token are kept. Check with: huddle doctor",
-                env.version
-            );
+            let _ = writeln!(stdout, "{}", l.install_updated(&env.version));
         }
         return 0;
     }
-    let _ = writeln!(stdout, "\nNext:");
+    let _ = writeln!(stdout, "{}", l.install_next_header());
     if !on_path {
         if env.os == "windows" {
-            let _ = writeln!(stdout, "  - Reopen your terminal and herdr to pick up the user Path.");
+            let _ = writeln!(stdout, "{}", l.install_reopen_terminal());
         } else if let Some(dir) = env.local_bin_link().parent() {
-            let _ = writeln!(
-                stdout,
-                "  - {} is not on your PATH. Add it in your shell profile, e.g.\n      echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> ~/.zshrc\n    then open a new terminal.",
-                dir.display()
-            );
+            let _ = writeln!(stdout, "{}", l.install_path_missing(&dir.display().to_string()));
         }
     }
-    let _ = writeln!(
-        stdout,
-        "  - Open herdr-app (or herdr) and restart any already-running coding agents so they pick up the updated skill."
-    );
-    let _ = writeln!(stdout, "  - Check everything with: huddle doctor");
+    let _ = writeln!(stdout, "{}", l.install_restart_agents());
+    let _ = writeln!(stdout, "{}", l.install_check_doctor());
     0
 }
 
@@ -1628,6 +1611,7 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
 
 pub fn run_uninstall(
     env: &Env,
+    l: &dyn crate::i18n::Lang,
     yes: bool,
     purge: bool,
     is_tty: bool,
@@ -1637,45 +1621,42 @@ pub fn run_uninstall(
 ) -> i32 {
     let plan = plan_uninstall(env, purge);
     if plan.steps.is_empty() {
-        let _ = writeln!(stdout, "huddle is not installed; nothing to do.");
+        let _ = writeln!(stdout, "{}", l.uninstall_nothing());
         return 0;
     }
 
-    let _ = writeln!(stdout, "huddle uninstall will:");
+    let _ = writeln!(stdout, "{}", l.uninstall_will());
     for (i, s) in plan.steps.iter().enumerate() {
         let _ = writeln!(stdout, "  {}. {}", i + 1, s.description);
     }
-    if !confirm_prompt(yes, is_tty, stdin, stdout, stderr) {
+    if !confirm_prompt(yes, is_tty, stdin, stdout, stderr, l) {
         return 2;
     }
-    let code = run_steps(env, plan.steps, stdout, stderr);
+    let code = run_steps(env, plan.steps, stdout, stderr, l);
 
-    let _ = writeln!(stdout, "\nLeft in place:");
+    let _ = writeln!(stdout, "{}", l.uninstall_left_header());
     if env.claude_copy_owned_elsewhere() {
         let _ = writeln!(
             stdout,
-            "  - {}: your skill installer put it there; remove it the same way.",
-            env.claude_skill_path().display()
+            "{}",
+            l.uninstall_left_skill_installer(&env.claude_skill_path().display().to_string())
         );
     }
     if !purge && env.config_dir.is_dir() {
         let _ = writeln!(
             stdout,
-            "  - {} (your profiles, charters, and MCP token); --purge removes it.",
-            env.config_dir.display()
+            "{}",
+            l.uninstall_left_config(&env.config_dir.display().to_string())
         );
     }
     if env.find_herdr().is_some() {
-        let _ = writeln!(
-            stdout,
-            "  - herdr's integrations for your CLIs (herdr integration uninstall <cli> removes one)."
-        );
+        let _ = writeln!(stdout, "{}", l.uninstall_left_herdr_integrations());
     }
     if env.cli_installed("codex") && !env.codex_daemon_on() {
         let _ = writeln!(
             stdout,
-            "  - features.daemon_auto_start = false in {}; delete that line to restore Codex's default.",
-            env.codex_config_path().display()
+            "{}",
+            l.uninstall_left_codex_daemon(&env.codex_config_path().display().to_string())
         );
     }
     code
@@ -1911,8 +1892,8 @@ pub fn non_empty<'a>(a: &'a str, b: &'a str) -> &'a str {
     }
 }
 
-fn print_not_applicable(w: &mut dyn Write, items: &[String]) {
-    print_list(w, "Skipped (not applicable):", items);
+fn print_not_applicable(w: &mut dyn Write, title: &str, items: &[String]) {
+    print_list(w, title, items);
 }
 
 fn print_list(w: &mut dyn Write, title: &str, items: &[String]) {
@@ -1931,6 +1912,7 @@ fn confirm_prompt(
     stdin: &mut dyn BufRead,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
+    l: &dyn crate::i18n::Lang,
 ) -> bool {
     if yes {
         return true;
@@ -1939,30 +1921,30 @@ fn confirm_prompt(
         let _ = writeln!(stderr, "\nRe-run with --yes to apply.");
         return false;
     }
-    let _ = write!(stdout, "\nProceed? [y/N] ");
+    let _ = write!(stdout, "\n{}", l.confirm_prompt());
     let _ = stdout.flush();
     let mut line = String::new();
     let _ = stdin.read_line(&mut line);
     let ans = line.trim().to_ascii_lowercase();
     if ans != "y" && ans != "yes" {
-        let _ = writeln!(stdout, "Nothing changed.");
+        let _ = writeln!(stdout, "{}", l.confirm_aborted());
         return false;
     }
     true
 }
 
-fn run_steps(env: &Env, steps: Vec<Step>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+fn run_steps(env: &Env, steps: Vec<Step>, stdout: &mut dyn Write, stderr: &mut dyn Write, l: &dyn crate::i18n::Lang) -> i32 {
     for s in steps {
         match execute_action(env, s.action) {
             Err(e) => {
-                let _ = writeln!(stderr, "failed: {}\n  {e}", s.description);
+                let _ = writeln!(stderr, "{}: {}\n  {e}", l.install_step_failed(), s.description);
                 return 1;
             }
             Ok(Some(note)) => {
                 let _ = writeln!(stdout, "skipped: {}\n  {note}", s.description);
             }
             Ok(None) => {
-                let _ = writeln!(stdout, "done: {}", s.description);
+                let _ = writeln!(stdout, "{}: {}", l.install_step_done(), s.description);
             }
         }
     }
