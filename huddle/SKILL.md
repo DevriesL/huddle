@@ -134,7 +134,10 @@ huddle close auth-fix        # done with it
   the turn ends. The task's output file stays empty until then, so wait for
   the notification (`huddle ls` / `huddle peek` show progress).
   **Codex, Kimi, Grok, agy**: add `--no-wait`; the result arrives as a
-  `[huddle] subagent ...` message when you are idle.
+  `[huddle] subagent ...` message when you are idle. If you collect a
+  successful turn with `huddle result` or `huddle wait` before delivery
+  starts, its pending notification is removed. The saved result stays
+  available after `huddle close`.
 - One turn at a time per subagent. While a turn runs, use `steer`, `stop`, or
   `huddle wait <name>`.
 - Exit codes of spawn/send/wait: 0 done; 3 interrupted; 4 error; 5 blocked at
