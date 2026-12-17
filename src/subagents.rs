@@ -1,5 +1,5 @@
 use crate::adapters;
-use crate::backend::{sleep_interruptible, RunOptions, KIND_HERDR};
+use crate::backend::{sleep_interruptible, RunOptions, KIND_HC, KIND_HERDR};
 use crate::config::{self, Profile};
 use crate::hub::{
     short_name, slug, trim_cap, Hub, HubError, WakeSignal, LABEL_DESCRIPTION, LABEL_DOING,
@@ -29,6 +29,9 @@ pub const EXIT_ERROR: i64 = 4;
 pub const EXIT_BLOCKED: i64 = 5;
 pub const EXIT_EXITED: i64 = 6;
 pub const EXIT_TIMEOUT: i64 = 124;
+
+/// How long a starting CLI may go without reporting any status.
+const NO_STATUS_LIMIT: Duration = Duration::from_secs(60);
 
 const SUB_NAME_PATTERN: &str = "^[a-z][a-z0-9-]{0,23}$";
 
@@ -855,7 +858,9 @@ impl Hub {
         timeout: Duration,
         on_blocked: Option<&dyn Fn(&str)>,
     ) -> Result<(), String> {
-        let mut deadline = Instant::now() + timeout;
+        let started = Instant::now();
+        let mut deadline = started + timeout;
+        let mut ever_status = false;
         let mut idle_since: Option<Instant> = None;
         let mut blocked_since: Option<Instant> = None;
         let mut blocked_reported = false;
@@ -918,6 +923,23 @@ impl Hub {
                     return Err("cancelled".to_string());
                 }
                 continue;
+            }
+
+            // Turns are followed by the status the CLI reports; without one,
+            // waiting longer only ends in the timeout.
+            ever_status |= rec.reported && rec.has_status;
+            if !ever_status && started.elapsed() > NO_STATUS_LIMIT {
+                let backend = rec.backend_kind();
+                let source = if backend == KIND_HC {
+                    " (hc takes it from the CLI's own OSC 7501 reports)"
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "{kind} reported no status to {backend} in {}s{source}, and huddle follows each turn by that status:\n{}",
+                    NO_STATUS_LIMIT.as_secs(),
+                    adapters::excerpt(&screen, 10)
+                ));
             }
 
             let status = if rec.reported && rec.has_status {

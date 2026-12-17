@@ -1515,6 +1515,28 @@ impl Hub {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        // Once the message has waited a minute, the log says why it still
+        // waits: again when the reason changes, else every half hour.
+        let mut noted: Option<(String, Instant)> = None;
+        let mut note_wait = |addr: &str, why: String| {
+            let waited = now_unix_f64() - item.queued;
+            if item.queued <= 0.0 || waited < 60.0 {
+                return;
+            }
+            if noted
+                .as_ref()
+                .is_some_and(|(w, at)| *w == why && at.elapsed() < Duration::from_secs(1800))
+            {
+                return;
+            }
+            (self.log)(&format!(
+                "delivery waiting id={} to={} addr={addr} for {}: {why}",
+                item.id,
+                item.target_id,
+                fmt_wait(waited)
+            ));
+            noted = Some((why, Instant::now()));
+        };
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return DeliveryOutcome::Interrupted;
@@ -1574,6 +1596,14 @@ impl Hub {
             }
 
             if !rec.has_status || !matches!(rec.status_state.as_str(), "idle" | "done" | "error") {
+                note_wait(
+                    &addr,
+                    if rec.has_status {
+                        format!("its status is {}", rec.status_state)
+                    } else {
+                        "it reports no status".to_string()
+                    },
+                );
                 if !wake.wait_timeout(&self.stop, Duration::from_secs(1)) {
                     return DeliveryOutcome::Interrupted;
                 }
@@ -1585,6 +1615,7 @@ impl Hub {
             {
                 if let Ok(ansi) = self.backend.read_ansi(&addr) {
                     if !screen::input_empty(&ansi) {
+                        note_wait(&addr, "its input box has text in it".to_string());
                         if !wake.wait_timeout(&self.stop, Duration::from_secs(2)) {
                             return DeliveryOutcome::Interrupted;
                         }
