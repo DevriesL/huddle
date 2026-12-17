@@ -326,26 +326,7 @@ pub struct ActiveTurn {
     state: Mutex<ActiveTurnState>,
 }
 
-// A closed name may be reused with turn numbering starting at one again.
-// Include the payload fingerprint so a later read cannot clear a different answer.
-fn result_key(sub_id: &str, turn: i64, text: &str) -> String {
-    format!("{sub_id}:{turn}:{}", sha1_hex_8(text.as_bytes()))
-}
-
 impl ActiveTurn {
-    #[cfg(test)]
-    pub(crate) fn test_turn(n: i64) -> Arc<Self> {
-        Self::new(
-            "dev/check".into(),
-            "check".into(),
-            "dev".into(),
-            "codex".into(),
-            "codex".into(),
-            "t2".into(),
-            n,
-        )
-    }
-
     fn new(
         sub_id: String,
         name: String,
@@ -1312,7 +1293,7 @@ impl Hub {
         text: &str,
         note: &str,
     ) {
-        let _publish = self.result_mu.lock().unwrap();
+        let _turn_end = self.result_mu.lock().unwrap();
         if let Some(saved) = self.load_turn(&at.sub_id) {
             if saved.n == tr.n && saved.is_terminal() {
                 at.finish(self.outcome_from_turn(at, &saved));
@@ -1385,17 +1366,7 @@ impl Hub {
         } else {
             format!("{head} Its final message:\n\n{text}")
         };
-        let queued = if tr.status == "done" && !text.is_empty() && tr.note.is_none() {
-            self.enqueue_result(
-                &at.parent,
-                &parent_addr,
-                &msg,
-                result_key(&at.sub_id, tr.n, text),
-            )
-        } else {
-            self.enqueue(&at.parent, &parent_addr, &msg)
-        };
-        if let Err(e) = queued {
+        if let Err(e) = self.enqueue_sub_notice(&at.parent, &parent_addr, &at.sub_id, &msg) {
             (self.log)(&format!(
                 "enqueue subagent notice to {} failed: {e}",
                 at.parent
@@ -1415,7 +1386,7 @@ impl Hub {
             "[huddle] subagent {} is blocked at a dialog:\n{screen}\n\nAnswer with huddle answer {} <keys>, or huddle stop / huddle close.",
             at.name, at.name
         );
-        if let Err(e) = self.enqueue(&at.parent, &parent_addr, &msg) {
+        if let Err(e) = self.enqueue_sub_notice(&at.parent, &parent_addr, &at.sub_id, &msg) {
             (self.log)(&format!(
                 "enqueue subagent blocked notice to {} failed: {e}",
                 at.parent
@@ -1659,18 +1630,26 @@ impl Hub {
     ) -> Result<TurnOutcome, HubError> {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let sub = self.resolve_sub_for_from(from, &args.name)?;
+        let out = self.wait_turn(&sub, args, cancel)?;
+        // What the wait shows supersedes the subagent's news still waiting.
+        if out.exit_code != EXIT_TIMEOUT {
+            let _turn_end = self.result_mu.lock().unwrap();
+            self.withdraw_waiting(&sub.parent, &sub.id);
+        }
+        Ok(out)
+    }
 
+    fn wait_turn(
+        self: &Arc<Self>,
+        sub: &AgentRecord,
+        args: WaitArgs,
+        cancel: &AtomicBool,
+    ) -> Result<TurnOutcome, HubError> {
         let existing = self.active_turns.lock().unwrap().get(&sub.id).cloned();
         if let Some(at) = existing {
             let waiter = match at.add_waiter() {
                 Ok(w) => w,
-                Err(done) => {
-                    let _publish = self.result_mu.lock().unwrap();
-                    if let Some(text) = &done.text {
-                        self.acknowledge_result(&sub.parent, result_key(&sub.id, done.turn, text));
-                    }
-                    return Ok(done);
-                }
+                Err(done) => return Ok(done),
             };
             if let Ok(rec) = self.backend.get(&sub.terminal) {
                 if rec.status_state == "blocked" {
@@ -1710,12 +1689,7 @@ impl Hub {
                 sub.terminal.clone(),
                 tr.n,
             );
-            let _publish = self.result_mu.lock().unwrap();
-            let out = self.outcome_from_turn(&dummy, &tr);
-            if let Some(text) = &out.text {
-                self.acknowledge_result(&sub.parent, result_key(&sub.id, tr.n, text));
-            }
-            return Ok(out);
+            return Ok(self.outcome_from_turn(&dummy, &tr));
         }
 
         // Daemon may have restarted mid-turn: start a follower for the in-progress turn.
@@ -1773,10 +1747,11 @@ impl Hub {
             }
         };
 
-        let _publish = self.result_mu.lock().unwrap();
+        let _turn_end = self.result_mu.lock().unwrap();
+        let latest = self.load_turn(&sub_id);
         let mut n = args.turn.unwrap_or(0);
         if n <= 0 {
-            if let Some(tr) = self.load_turn(&sub_id) {
+            if let Some(tr) = &latest {
                 n = tr.n;
             }
         }
@@ -1789,8 +1764,11 @@ impl Hub {
         let data = fs::read_to_string(self.result_path(&sub_id, n)).map_err(|_| {
             HubError::refused(format!("{} has no finished turn {n}", args.name))
         })?;
-        if let Some(caller) = self.resolve_caller(from) {
-            self.acknowledge_result(&caller.id, result_key(&sub_id, n, &data));
+        // Its last turn's answer supersedes the subagent's news still waiting.
+        if latest.is_some_and(|tr| tr.n == n && tr.is_terminal()) {
+            if let Some(caller) = self.resolve_caller(from) {
+                self.withdraw_waiting(&caller.id, &sub_id);
+            }
         }
         Ok(ResultResponse {
             id: sub_id,
@@ -2199,14 +2177,6 @@ pub(crate) fn is_folder_owned_by_parent(dir: &str, parent_cwd: &str, parent_proj
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn result_keys_distinguish_reused_names_and_turns() {
-        let key = result_key("dev/check", 1, "first");
-        assert_ne!(key, result_key("dev/check", 1, "second"));
-        assert_ne!(key, result_key("dev/check", 2, "first"));
-        assert_ne!(key, result_key("dev/other", 1, "first"));
-    }
 
     #[test]
     fn sub_name_validation_and_hc_name() {

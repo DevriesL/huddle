@@ -270,16 +270,14 @@ struct DeliveryItem {
     target_addr: String,
     text: String,
     op_id: Option<String>,
-    /// The agent whose tell or ask this is. Each agent has at most one message
-    /// waiting for a given target.
+    /// The agent whose tell or ask this is, or the subagent this notice is
+    /// about. Each has at most one message waiting for a given target.
     sender: String,
     /// The question id when this is an agent's ask.
     qid: String,
     /// Messages from agents and huddle's notices share one prompt with the others
     /// waiting; messages from the user go alone.
     together: bool,
-    /// Only successful subagent result notices can be acknowledged by a read.
-    result_key: Option<String>,
     /// Unix time the message was queued.
     queued: f64,
 }
@@ -294,7 +292,6 @@ impl ToValue for DeliveryItem {
         put_opt_str(&mut o, "op_id", &self.op_id);
         put_str(&mut o, "sender", &self.sender);
         put_str(&mut o, "qid", &self.qid);
-        put_opt_str(&mut o, "result_key", &self.result_key);
         put_bool(&mut o, "together", self.together);
         put_f64(&mut o, "queued", self.queued);
         Value::Object(o)
@@ -311,7 +308,6 @@ impl FromValue for DeliveryItem {
             op_id: get_opt_str(o, "op_id"),
             sender: get_str(o, "sender"),
             qid: get_str(o, "qid"),
-            result_key: get_opt_str(o, "result_key"),
             together: get_bool(o, "together"),
             queued: get_f64(o, "queued"),
         }
@@ -385,6 +381,17 @@ impl TargetQueue {
             wake: WakeSignal::new(),
             running: false,
         }
+    }
+
+    /// Where the message from `sender` still waiting is: queued and not being
+    /// typed in yet.
+    fn waiting_from(&self, sender: &str) -> Option<usize> {
+        if sender.is_empty() {
+            return None;
+        }
+        self.items
+            .iter()
+            .position(|o| o.sender == sender && !self.sending.contains(&o.id))
     }
 }
 
@@ -498,7 +505,6 @@ fn new_delivery(
         sender: String::new(),
         qid: String::new(),
         together,
-        result_key: None,
         queued: now_unix_f64(),
     }
 }
@@ -518,7 +524,9 @@ pub struct Hub {
     adopt_mu: Mutex<()>,
     pub(crate) terms: RwLock<BTreeMap<String, TermRecord>>,
     mains_mu: Mutex<()>,
-    // Publish the result file and its queued notice before a reader acknowledges it.
+    /// Held while a subagent's turn ends (result saved, then the notice queued)
+    /// and while a `wait` or `result` withdraws that notice, so neither runs
+    /// in the middle of the other.
     pub(crate) result_mu: Mutex<()>,
     pub(crate) q_mu: Mutex<QueueState>,
     pub(crate) active_turns: Mutex<BTreeMap<String, Arc<ActiveTurn>>>,
@@ -1278,40 +1286,33 @@ impl Hub {
         self.enqueue_item(item, false).map(|_| ())
     }
 
-    pub(crate) fn enqueue_result(
+    /// Queues news of subagent `sub_id` for its parent. It takes the place of
+    /// the subagent's earlier news still waiting.
+    pub(crate) fn enqueue_sub_notice(
         self: &Arc<Self>,
         parent: &str,
         addr: &str,
+        sub_id: &str,
         text: &str,
-        key: String,
     ) -> Result<(), String> {
         let mut item = new_delivery(parent, addr, text, None, true);
-        item.result_key = Some(key);
-        self.enqueue_item(item, false).map(|_| ())
+        item.sender = sub_id.to_string();
+        self.enqueue_item(item, true).map(|_| ())
     }
 
-    pub(crate) fn acknowledge_result(&self, parent: &str, key: String) {
+    /// Withdraws the message from `sender` still waiting for `target_id`.
+    pub(crate) fn withdraw_waiting(&self, target_id: &str, sender: &str) {
         let mut qs = self.q_mu.lock().unwrap();
-        let Some(tq) = qs.queues.get_mut(parent) else {
+        let Some(tq) = qs.queues.get_mut(target_id) else {
             return;
         };
-        // Never retract a batch already handed to the terminal backend.
-        let Some(index) = tq
-            .items
-            .iter()
-            .rposition(|item| item.result_key.as_deref() == Some(key.as_str()))
-        else {
+        let Some(i) = tq.waiting_from(sender) else {
             return;
         };
-        if tq.sending.contains(&tq.items[index].id) {
-            return;
-        }
-        tq.items.remove(index);
+        let old = tq.items.remove(i).unwrap();
         tq.wake.notify();
         if let Err(e) = self.persist_deliveries_locked(&qs) {
-            (self.log)(&format!(
-                "persist result acknowledgement for {key} failed: {e}"
-            ));
+            (self.log)(&format!("persist deliveries after withdrawing {} failed: {e}", old.id));
         }
     }
 
@@ -1343,13 +1344,7 @@ impl Hub {
                 .queues
                 .entry(target_id.clone())
                 .or_insert_with(TargetQueue::new);
-            let waiting = if item.sender.is_empty() {
-                None
-            } else {
-                tq.items
-                    .iter()
-                    .position(|o| o.sender == item.sender && !tq.sending.contains(&o.id))
-            };
+            let waiting = tq.waiting_from(&item.sender);
             let at = match waiting {
                 Some(i) if !replace => return Ok(Queued::Waiting(tq.items[i].clone())),
                 Some(i) => {
@@ -1525,17 +1520,6 @@ impl Hub {
                 return DeliveryOutcome::Interrupted;
             }
 
-            if item.result_key.is_some() {
-                let qs = self.q_mu.lock().unwrap();
-                if qs
-                    .queues
-                    .get(&item.target_id)
-                    .and_then(|q| q.items.front())
-                    .is_none_or(|front| front.id != item.id)
-                {
-                    return DeliveryOutcome::Dropped;
-                }
-            }
             let addr = self.current_addr_for_target(&item.target_id, &item.target_addr);
             if addr.is_empty() {
                 (self.log)(&format!(
@@ -1618,7 +1602,7 @@ impl Hub {
             };
             // Everything waiting from agents goes in one prompt; a message from the
             // user goes alone.
-            let batch = self.take_batch(item);
+            let batch = self.take_batch(&item.target_id);
             let Some(first) = batch.first() else {
                 return DeliveryOutcome::Sent(Vec::new());
             };
@@ -1690,13 +1674,9 @@ impl Hub {
     /// Picks what goes into the next prompt for `target_id` and marks it as
     /// being sent: the first waiting item alone if it is from the user, else it
     /// and every agent message after it up to the next one from the user.
-    fn take_batch(&self, head: &DeliveryItem) -> Vec<DeliveryItem> {
+    fn take_batch(&self, target_id: &str) -> Vec<DeliveryItem> {
         let mut qs = self.q_mu.lock().unwrap();
-        let Some(tq) = qs.queues.get_mut(&head.target_id) else {
-            return Vec::new();
-        };
-        // A read may have removed the head while we checked the terminal.
-        if head.result_key.is_some() && tq.items.front().is_none_or(|it| it.id != head.id) {
+        let Some(tq) = qs.queues.get_mut(target_id) else {
             return Vec::new();
         };
         let mut batch: Vec<DeliveryItem> = Vec::new();
@@ -2186,6 +2166,10 @@ impl Hub {
         };
         if target.tier == "sub" {
             self.finalize_sub_turn_on_close(&target.id, "The subagent was closed.");
+            // The parent closing it needs no news of it any more.
+            if let Some(ref c) = caller {
+                self.withdraw_waiting(&c.id, &target.id);
+            }
         }
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;
@@ -2591,8 +2575,8 @@ mod tests {
     }
 
     #[test]
-    fn result_receipts_preserve_unrelated_and_in_flight_items() {
-        let stop = Arc::new(AtomicBool::new(false));
+    fn sub_notices_keep_one_waiting_and_withdraw_spares_in_flight() {
+        // Stopped, so delivery workers leave the queue alone.
         let hub = Hub::new(
             FakeBackend::new(vec![]),
             PathBuf::new(),
@@ -2601,143 +2585,28 @@ mod tests {
             PathBuf::new(),
             PathBuf::new(),
             PathBuf::new(),
-            stop,
+            Arc::new(AtomicBool::new(true)),
             Arc::new(|_| {}),
         );
-        let mut head = new_delivery("dev", "t1", "answer", None, true);
-        head.result_key = Some("key".into());
-        let next = new_delivery("dev", "t1", "answer", Some("user-op".into()), false);
-        let mut tq = TargetQueue::new();
-        tq.items.extend([head.clone(), next.clone()]);
-        hub.q_mu.lock().unwrap().queues.insert("dev".into(), tq);
-        hub.acknowledge_result("another-parent", "key".into());
-        assert_eq!(hub.take_batch(&head).len(), 1);
-        hub.acknowledge_result("dev", "key".into());
+        let texts = |hub: &Hub| -> Vec<String> {
+            let qs = hub.q_mu.lock().unwrap();
+            qs.queues["dev"].items.iter().map(|i| i.text.clone()).collect()
+        };
+        hub.enqueue_sub_notice("dev", "t1", "dev/a", "a blocked").unwrap();
+        hub.enqueue_sub_notice("dev", "t1", "dev/b", "b done").unwrap();
+        hub.enqueue_sub_notice("dev", "t1", "dev/a", "a done").unwrap();
+        assert_eq!(texts(&hub), ["a done", "b done"]);
         {
             let mut qs = hub.q_mu.lock().unwrap();
             let tq = qs.queues.get_mut("dev").unwrap();
-            assert_eq!(tq.items.len(), 2);
-            tq.sending.clear();
+            tq.sending = vec![tq.items[0].id.clone()];
         }
-        hub.acknowledge_result("dev", "key".into());
-        assert!(hub.take_batch(&head).is_empty());
-        assert_eq!(hub.take_batch(&next)[0].op_id.as_deref(), Some("user-op"));
-    }
-
-    #[test]
-    fn read_result_before_idle() {
-        check_pending_notice(false);
-    }
-
-    #[test]
-    fn wait_after_completion_before_idle() {
-        check_pending_notice(true);
-    }
-
-    fn check_pending_notice(wait: bool) {
-        use crate::ipc::{ResultArgs, WaitArgs};
-        use crate::subagents::TurnRecord;
-        let dir = std::env::temp_dir().join(format!("huddle-notice-{}", random_hex(6)));
-        fs::create_dir_all(&dir).unwrap();
-        let mut parent = TermRecord {
-            backend: KIND_HC.into(),
-            address: "t1".into(),
-            raw_address: "t1".into(),
-            state: "live".into(),
-            reported: true,
-            has_status: true,
-            status_app: "codex".into(),
-            status_state: "working".into(),
-            cwd: dir.display().to_string(),
-            ..Default::default()
-        };
-        parent.labels.insert(LABEL_ID.into(), "dev".into());
-        parent.labels.insert(LABEL_TIER.into(), "main".into());
-        parent.labels.insert(LABEL_KIND.into(), "codex".into());
-        parent
-            .labels
-            .insert(LABEL_PROJECT.into(), parent.cwd.clone());
-        let mut child = parent.clone();
-        child.address = "t2".into();
-        child.raw_address = "t2".into();
-        child.status_state = "idle".into();
-        child.labels.insert(LABEL_ID.into(), "dev/check".into());
-        child.labels.insert(LABEL_TIER.into(), "sub".into());
-        child.labels.insert(LABEL_PARENT.into(), "dev".into());
-        child.labels.insert(LABEL_PROFILE.into(), "codex".into());
-        let fb = FakeBackend::new(vec![parent, child]);
-        let stop = Arc::new(AtomicBool::new(false));
-        let hub = Hub::new(
-            fb.clone(),
-            dir.join("mains"),
-            dir.join("deliveries"),
-            dir.join("questions"),
-            dir.join("turns"),
-            dir.join("results"),
-            dir.join("ops"),
-            stop.clone(),
-            Arc::new(|_| {}),
-        );
-        hub.sync_and_adopt().unwrap();
-        let from = env_from(&[("HC_TERMINAL_ID", "t1")]);
-        for (n, text) in [(1, "unread"), (2, "collected")] {
-            let at = ActiveTurn::test_turn(n);
-            let tr = TurnRecord {
-                n,
-                started: now_unix_f64(),
-                ..Default::default()
-            };
-            hub.complete_turn(&at, tr, "done", text, "");
-        }
-        let missing = ResultArgs {
-            name: "check".into(),
-            turn: Some(3),
-        };
-        assert!(hub.result_sub(&from, missing).is_err());
-        let queue = dir.join("deliveries");
-        assert!(fs::read_to_string(&queue).unwrap().contains("collected"));
-        let result = || {
-            hub.result_sub(
-                &from,
-                ResultArgs {
-                    name: "check".into(),
-                    turn: None,
-                },
-            )
-            .unwrap()
-            .text
-        };
-        if wait {
-            let args = WaitArgs {
-                name: "check".into(),
-                timeout_seconds: Some(1.0),
-            };
-            assert_eq!(
-                hub.wait_sub(&from, args, &stop).unwrap().text.as_deref(),
-                Some("collected")
-            );
-        } else {
-            assert_eq!(result(), "collected");
-        }
-        hub.close(&from, "check").unwrap();
-        let persisted = fs::read_to_string(&queue).unwrap();
-        assert!(fb.delivered.lock().unwrap().is_empty());
-        fb.terms.lock().unwrap().get_mut("t1").unwrap().status_state = "idle".into();
-        hub.wake_all_deliveries();
-        for _ in 0..200 {
-            if !fb.delivered.lock().unwrap().is_empty() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let sent = fb.delivered.lock().unwrap().clone();
-        assert_eq!(result(), "collected");
-        stop.store(true, Ordering::Relaxed);
-        let _ = fs::remove_dir_all(dir);
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.contains("unread"));
-        assert!(!sent[0].1.contains("collected"), "duplicate: {}", sent[0].1);
-        assert!(persisted.contains("unread") && !persisted.contains("collected"));
+        hub.withdraw_waiting("dev", "dev/a");
+        assert_eq!(texts(&hub), ["a done", "b done"], "a notice being typed in stays");
+        hub.q_mu.lock().unwrap().queues.get_mut("dev").unwrap().sending.clear();
+        hub.withdraw_waiting("other", "dev/a");
+        hub.withdraw_waiting("dev", "dev/a");
+        assert_eq!(texts(&hub), ["b done"]);
     }
 
     #[test]
