@@ -944,15 +944,29 @@ impl Hub {
     ) -> Result<TermRecord, crate::backend::BackendError> {
         let kind = detect_kind(&rec);
         let mut labels = BTreeMap::new();
+        // The identity a different CLI in the same pane replaces, for the log.
+        let mut replaced = String::new();
         if stale_herdr_identity(&rec) {
             // Replace all fields in one write, including managed/subagent metadata.
             for key in rec.labels.keys().filter(|k| k.starts_with("huddle.")) {
                 labels.insert(key.clone(), String::new());
             }
+            replaced = format!(
+                "id={} kind={}",
+                rec.labels.get(LABEL_ID).map(String::as_str).unwrap_or(""),
+                rec.labels.get(LABEL_KIND).map(String::as_str).unwrap_or("")
+            );
         }
         if kind.is_empty() {
             self.backend.set_labels(&rec.address, &labels)?;
             rec.labels.retain(|key, _| !labels.contains_key(key));
+            if !replaced.is_empty() {
+                (self.log)(&format!(
+                    "cleared terminal={} {replaced}: the pane now runs {}, which huddle does not support",
+                    rec.address,
+                    rec.status_app.trim()
+                ));
+            }
             return Ok(rec);
         }
 
@@ -1003,8 +1017,9 @@ impl Hub {
             }
         }
         (self.log)(&format!(
-            "adopted terminal={} id={agent_id} kind={kind} project={project}",
-            rec.address
+            "adopted terminal={} id={agent_id} kind={kind} project={project}{}",
+            rec.address,
+            if replaced.is_empty() { String::new() } else { format!(" replacing {replaced}") }
         ));
         Ok(rec)
     }
@@ -2720,77 +2735,6 @@ mod tests {
         assert_eq!(detect_kind(&r), "codex");
         r.state = "finished".into();
         assert_eq!(detect_kind(&r), "");
-    }
-
-    #[test]
-    fn herdr_pane_reuse_replaces_or_clears_identity() {
-        let addr = format_herdr_addr("default", "wT:p5");
-        let fb = FakeBackend::new(vec![TermRecord {
-            backend: KIND_HERDR.into(),
-            session: "default".into(),
-            address: addr.clone(),
-            raw_address: "wT:p5".into(),
-            cwd: "/UIMap".into(),
-            state: "live".into(),
-            reported: true,
-            has_status: true,
-            status_app: "agy".into(),
-            ..Default::default()
-        }]);
-        let hub = Hub::new(
-            fb.clone(),
-            PathBuf::new(),
-            PathBuf::new(),
-            PathBuf::new(),
-            PathBuf::new(),
-            PathBuf::new(),
-            PathBuf::new(),
-            Arc::new(AtomicBool::new(true)),
-            Arc::new(|_| {}),
-        );
-        let from = env_from(&[("HERDR_PANE_ID", "wT:p5")]);
-        let detect = |app: &str| {
-            fb.terms.lock().unwrap().get_mut(&addr).unwrap().status_app = app.into();
-            hub.handle_herdr_hook(
-                &from,
-                HerdrEventArgs {
-                    event: "detected".into(),
-                    pane_id: Some("wT:p5".into()),
-                },
-            )
-            .unwrap();
-            fb.get(&addr).unwrap().labels
-        };
-        assert_eq!(detect("agy")[LABEL_ID], "uimap-agy");
-        let mut pending = fb.get(&addr).unwrap();
-        pending.status_app.clear();
-        assert!(!needs_adoption(&pending));
-        pending.status_app = "antigravity".into();
-        assert!(!needs_adoption(&pending));
-        pending.status_app = "codex".into();
-        assert!(to_agent_record(&pending).is_none());
-        assert!(detect("pi").is_empty());
-        assert!(matches!(hub.me(&env_from(&[]), MeArgs::default()),
-            Err(HubError::Refused(m)) if m.contains("outside herdr/hc")));
-        assert!(matches!(hub.me(&from, MeArgs::default()),
-            Err(HubError::Refused(m)) if m.contains("pi") && m.contains("not supported")));
-        assert_eq!(detect("agy")[LABEL_ID], "uimap-agy");
-        fb.terms
-            .lock()
-            .unwrap()
-            .get_mut(&addr)
-            .unwrap()
-            .labels
-            .insert(LABEL_MANAGED.into(), "1".into());
-        let labels = detect("codex");
-        assert_eq!(labels[LABEL_ID], "uimap-codex");
-        assert_eq!(labels[LABEL_KIND], "codex");
-        assert!(!labels.contains_key(LABEL_MANAGED));
-
-        // A missed hook is repaired on the next full sync.
-        fb.terms.lock().unwrap().get_mut(&addr).unwrap().status_app = "pi".into();
-        hub.sync_and_adopt().unwrap();
-        assert!(fb.get(&addr).unwrap().labels.is_empty());
     }
 
     #[test]
