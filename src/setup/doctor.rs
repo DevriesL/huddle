@@ -87,32 +87,32 @@ impl<'a> Report<'a> {
     }
 }
 
-pub fn run_doctor(env: &Env, stdout: &mut dyn Write) -> i32 {
+pub fn run_doctor(env: &Env, l: &dyn crate::i18n::Lang, stdout: &mut dyn Write) -> i32 {
     let mut r = Report {
         w: stdout,
         failed: 0,
     };
-    check_install(env, &mut r);
-    check_daemon(env, &mut r);
-    check_backends(env, &mut r);
-    check_clis(env, &mut r);
+    check_install(env, l, &mut r);
+    check_daemon(env, l, &mut r);
+    check_backends(env, l, &mut r);
+    check_clis(env, l, &mut r);
 
     if r.failed == 0 {
-        let _ = writeln!(r.w, "\nall checks passed");
+        let _ = writeln!(r.w, "{}", l.doctor_all_passed());
         0
     } else {
-        let _ = writeln!(r.w, "\n{} problem(s) found", r.failed);
+        let _ = writeln!(r.w, "{}", l.doctor_problems(r.failed));
         1
     }
 }
 
-fn check_install(env: &Env, r: &mut Report<'_>) {
+fn check_install(env: &Env, l: &dyn crate::i18n::Lang, r: &mut Report<'_>) {
     let src_disp = env
         .skill_source
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "(skill folder not found)".into());
-    let _ = writeln!(r.w, "install (huddle {}, {src_disp})", env.version);
+    let _ = writeln!(r.w, "{}", l.doctor_section_install(&env.version, &src_disp));
 
     let fix = "huddle install --yes";
     let home = env.skill_home();
@@ -391,8 +391,8 @@ fn check_install(env: &Env, r: &mut Report<'_>) {
     }
 }
 
-fn check_daemon(env: &Env, r: &mut Report<'_>) {
-    let _ = writeln!(r.w, "daemon & service");
+fn check_daemon(env: &Env, l: &dyn crate::i18n::Lang, r: &mut Report<'_>) {
+    let _ = writeln!(r.w, "{}", l.doctor_section_daemon());
     let target_bin = env.target_binary();
     let svc = service::check_service(env, &target_bin);
     if env.skip_service_control() {
@@ -508,8 +508,8 @@ fn check_tool_version(
     }
 }
 
-fn check_backends(env: &Env, r: &mut Report<'_>) {
-    let _ = writeln!(r.w, "backends");
+fn check_backends(env: &Env, l: &dyn crate::i18n::Lang, r: &mut Report<'_>) {
+    let _ = writeln!(r.w, "{}", l.doctor_section_backends());
     let mut any_backend = false;
 
     if let Some(hc_bin) = env.find_hc() {
@@ -584,8 +584,8 @@ fn check_backends(env: &Env, r: &mut Report<'_>) {
     }
 }
 
-fn check_clis(env: &Env, r: &mut Report<'_>) {
-    let _ = writeln!(r.w, "CLIs");
+fn check_clis(env: &Env, l: &dyn crate::i18n::Lang, r: &mut Report<'_>) {
+    let _ = writeln!(r.w, "{}", l.doctor_section_clis());
     for &kind in config::KINDS {
         let Some(bin) = env.find_cli(kind) else {
             r.line("info", &format!("{kind}: not installed"), "");
