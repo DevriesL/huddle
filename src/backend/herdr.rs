@@ -619,7 +619,9 @@ impl Backend for HerdrBackend {
         if let Some(target) = pane.tokens.get("huddle_agent") {
             if !target.is_empty() {
                 if let Ok(a) = self.get_agent(target) {
-                    ag = Some(a);
+                    if a.pane_id == pane_id {
+                        ag = Some(a);
+                    }
                 }
             }
         }
@@ -659,7 +661,11 @@ impl Backend for HerdrBackend {
                 }
             }
         }
-        if !merged.contains_key("agent") {
+        // Removing the last identity must also remove the marker and display
+        // overrides. Do not recreate a target just because the pane still exists.
+        let clear = merged.is_empty()
+            && (labels.contains_key("huddle.kind") || labels.contains_key("huddle.id"));
+        if !clear && !merged.contains_key("agent") {
             merged.insert("agent".to_string(), pane_id.to_string());
         }
 
@@ -688,16 +694,22 @@ impl Backend for HerdrBackend {
         owned.push(pane_id.into());
         owned.push("--source".into());
         owned.push("huddle".into());
-        owned.push("--display-agent".into());
-        owned.push(display.into());
+        if clear {
+            owned.push("--clear-display-agent".into());
+            owned.push("--clear-token".into());
+            owned.push("huddle".into());
+        } else {
+            owned.push("--display-agent".into());
+            owned.push(display.into());
+            owned.push("--token".into());
+            owned.push("huddle=1".into());
+        }
         if !title.is_empty() {
             owned.push("--title".into());
             owned.push(title.into());
         } else {
             owned.push("--clear-title".into());
         }
-        owned.push("--token".into());
-        owned.push("huddle=1".into());
         for &field in HERDR_TOKEN_FIELDS {
             let tok = format!("huddle_{field}");
             if let Some(v) = merged.get(field) {
@@ -1001,4 +1013,53 @@ impl Backend for HerdrBackend {
             }
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn clearing_identity_removes_herdr_display_and_tokens() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("huddle-herdr-{}", crate::util::random_hex(6)));
+    fs::create_dir(&dir).unwrap();
+    let bin = dir.join("herdr");
+    fs::write(&bin, r#"#!/bin/sh
+if [ "$4" = get ]; then
+    echo '{"result":{"pane":{"pane_id":"p5","tokens":{"huddle":"1","huddle_kind":"agy","huddle_id":"old","huddle_agent":"p5","other":"keep"}}}}'
+else
+    printf '%s\n' "$@" > "$0.args"
+    echo '{"result":{}}'
+fi
+"#).unwrap();
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let backend = HerdrBackend::new(bin, "default");
+    let pane = backend.get_pane("p5").unwrap();
+    let mut removed = backend.map_pane_record(&pane, None).labels;
+    for value in removed.values_mut() {
+        value.clear();
+    }
+    backend.set_labels("p5", &removed).unwrap();
+    let output = fs::read_to_string(dir.join("herdr.args")).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    let args: Vec<_> = output.lines().collect();
+    for flag in [
+        "--clear-display-agent",
+        "--clear-title",
+        "--clear-state-labels",
+    ] {
+        assert!(args.contains(&flag));
+    }
+    assert!(!args.contains(&"--token"));
+    assert!(!args.contains(&"--display-agent"));
+    let cleared: Vec<_> = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--clear-token")
+        .map(|pair| pair[1])
+        .collect();
+    assert!(cleared.contains(&"huddle"));
+    for field in HERDR_TOKEN_FIELDS {
+        assert!(cleared.contains(&format!("huddle_{field}").as_str()));
+    }
+    assert!(!cleared.contains(&"other"));
 }
