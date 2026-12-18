@@ -45,7 +45,6 @@ pub const LABEL_HERDR_AGENT: &str = "huddle.agent";
 pub const LABEL_HERDR_SPACE: &str = "herdr.space";
 pub const LABEL_HERDR_TAB: &str = "herdr.tab";
 
-const REFUSE_NOT_AGENT: &str = "you are not a huddle agent (HC_TERMINAL_ID/HERDR_PANE_ID is unset or this terminal has no agent)";
 const REFUSE_SUB_MSG: &str = "subagents cannot message other agents";
 
 #[cfg_attr(test, derive(Debug))]
@@ -944,7 +943,16 @@ impl Hub {
         all: &BTreeMap<String, TermRecord>,
     ) -> Result<TermRecord, crate::backend::BackendError> {
         let kind = detect_kind(&rec);
+        let mut labels = BTreeMap::new();
+        if stale_herdr_identity(&rec) {
+            // Replace all fields in one write, including managed/subagent metadata.
+            for key in rec.labels.keys().filter(|k| k.starts_with("huddle.")) {
+                labels.insert(key.clone(), String::new());
+            }
+        }
         if kind.is_empty() {
+            self.backend.set_labels(&rec.address, &labels)?;
+            rec.labels.retain(|key, _| !labels.contains_key(key));
             return Ok(rec);
         }
 
@@ -972,7 +980,6 @@ impl Hub {
             .unwrap_or(default_id);
         let charter = self.remembered_charter(&agent_id);
 
-        let mut labels = BTreeMap::new();
         labels.insert(LABEL_ID.to_string(), agent_id.clone());
         labels.insert(LABEL_TIER.to_string(), "main".to_string());
         labels.insert(LABEL_KIND.to_string(), kind.to_string());
@@ -1953,7 +1960,7 @@ impl Hub {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let caller = self
             .resolve_caller(from)
-            .ok_or_else(|| HubError::refused(REFUSE_NOT_AGENT))?;
+            .ok_or_else(|| self.caller_error(from))?;
 
         let qid = args.id.trim();
         if qid.is_empty() || qid.contains(['/', '\\']) {
@@ -2100,11 +2107,31 @@ impl Hub {
         })
     }
 
+    fn caller_error(&self, from: &FromInfo) -> HubError {
+        let pane = from.env_val("HERDR_PANE_ID");
+        let terminal = from.env_val("HC_TERMINAL_ID");
+        let addr = if !pane.is_empty() {
+            format_herdr_addr(&herdr_session_from_env(from), pane)
+        } else if !terminal.is_empty() {
+            terminal.to_string()
+        } else {
+            return HubError::refused("outside herdr/hc (HERDR_PANE_ID and HC_TERMINAL_ID are unset)");
+        };
+        let terms = self.terms.read().unwrap();
+        if let Some(rec) = terms.get(&addr) {
+            let app = rec.status_app.trim();
+            if rec.reported && !app.is_empty() && map_app_word(app).is_empty() {
+                return HubError::refused(format!("{app} is not supported by huddle ({addr})"));
+            }
+        }
+        HubError::refused(format!("no active huddle agent at {addr}"))
+    }
+
     pub fn me(&self, from: &FromInfo, args: MeArgs) -> Result<AgentRecord, HubError> {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let mut caller = self
             .resolve_caller(from)
-            .ok_or_else(|| HubError::refused(REFUSE_NOT_AGENT))?;
+            .ok_or_else(|| self.caller_error(from))?;
 
         if let Some(name) = args.name.as_deref() {
             caller.id = self.rename_main(&caller, name)?;
@@ -2390,7 +2417,21 @@ fn in_scope(a: &AgentRecord, scope: &str) -> bool {
     scope.is_empty() || a.scope == scope
 }
 
+// A pane can outlive its CLI. Missing reports during startup aren't a switch.
+fn stale_herdr_identity(rec: &TermRecord) -> bool {
+    rec.backend_kind() == KIND_HERDR
+        && rec.reported
+        && !rec.status_app.trim().is_empty()
+        && match rec.labels.get(LABEL_KIND) {
+            Some(old) => old != map_app_word(&rec.status_app),
+            None => rec.labels.contains_key(LABEL_ID) && map_app_word(&rec.status_app).is_empty(),
+        }
+}
+
 fn needs_adoption(rec: &TermRecord) -> bool {
+    if stale_herdr_identity(rec) {
+        return true;
+    }
     let kind = detect_kind(rec);
     if kind.is_empty() {
         return false;
@@ -2409,6 +2450,9 @@ fn needs_adoption(rec: &TermRecord) -> bool {
 
 pub fn to_agent_record(rec: &TermRecord) -> Option<AgentRecord> {
     if !rec.state.is_empty() && rec.state != "live" {
+        return None;
+    }
+    if stale_herdr_identity(rec) {
         return None;
     }
     let id = rec.labels.get(LABEL_ID)?.as_str();
@@ -2676,6 +2720,77 @@ mod tests {
         assert_eq!(detect_kind(&r), "codex");
         r.state = "finished".into();
         assert_eq!(detect_kind(&r), "");
+    }
+
+    #[test]
+    fn herdr_pane_reuse_replaces_or_clears_identity() {
+        let addr = format_herdr_addr("default", "wT:p5");
+        let fb = FakeBackend::new(vec![TermRecord {
+            backend: KIND_HERDR.into(),
+            session: "default".into(),
+            address: addr.clone(),
+            raw_address: "wT:p5".into(),
+            cwd: "/UIMap".into(),
+            state: "live".into(),
+            reported: true,
+            has_status: true,
+            status_app: "agy".into(),
+            ..Default::default()
+        }]);
+        let hub = Hub::new(
+            fb.clone(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(|_| {}),
+        );
+        let from = env_from(&[("HERDR_PANE_ID", "wT:p5")]);
+        let detect = |app: &str| {
+            fb.terms.lock().unwrap().get_mut(&addr).unwrap().status_app = app.into();
+            hub.handle_herdr_hook(
+                &from,
+                HerdrEventArgs {
+                    event: "detected".into(),
+                    pane_id: Some("wT:p5".into()),
+                },
+            )
+            .unwrap();
+            fb.get(&addr).unwrap().labels
+        };
+        assert_eq!(detect("agy")[LABEL_ID], "uimap-agy");
+        let mut pending = fb.get(&addr).unwrap();
+        pending.status_app.clear();
+        assert!(!needs_adoption(&pending));
+        pending.status_app = "antigravity".into();
+        assert!(!needs_adoption(&pending));
+        pending.status_app = "codex".into();
+        assert!(to_agent_record(&pending).is_none());
+        assert!(detect("pi").is_empty());
+        assert!(matches!(hub.me(&env_from(&[]), MeArgs::default()),
+            Err(HubError::Refused(m)) if m.contains("outside herdr/hc")));
+        assert!(matches!(hub.me(&from, MeArgs::default()),
+            Err(HubError::Refused(m)) if m.contains("pi") && m.contains("not supported")));
+        assert_eq!(detect("agy")[LABEL_ID], "uimap-agy");
+        fb.terms
+            .lock()
+            .unwrap()
+            .get_mut(&addr)
+            .unwrap()
+            .labels
+            .insert(LABEL_MANAGED.into(), "1".into());
+        let labels = detect("codex");
+        assert_eq!(labels[LABEL_ID], "uimap-codex");
+        assert_eq!(labels[LABEL_KIND], "codex");
+        assert!(!labels.contains_key(LABEL_MANAGED));
+
+        // A missed hook is repaired on the next full sync.
+        fb.terms.lock().unwrap().get_mut(&addr).unwrap().status_app = "pi".into();
+        hub.sync_and_adopt().unwrap();
+        assert!(fb.get(&addr).unwrap().labels.is_empty());
     }
 
     #[test]
