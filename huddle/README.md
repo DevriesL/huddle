@@ -50,7 +50,7 @@ approve; what you send from your desktop or your own terminal counts as you.
   (x64 or arm64)
 - [herdr-app](https://herdr.dev), or herdr 0.9.5 or newer
 - At least one of Claude Code, Codex, Kimi Code, Grok, Antigravity CLI or
-  Qoder CLI (`qodercli`), installed and logged in
+  Qoder CLI (`qodercli`, or `qoderclicn` for the China build), installed and logged in
 - Optional: ChatGPT or Claude desktop, to direct your agents from there
 
 Download the ZIP for your platform from the GitHub release.
@@ -215,10 +215,12 @@ Qoder CLI has not been tested in a live session.
 - `~/.agents/skills/huddle/` holds the installed skill and program.
   Codex, Kimi and Grok read the skill there.
   Claude Code and Qoder CLI use links at `~/.claude/skills/huddle` and
-  `~/.qoder/skills/huddle`. Antigravity gets a copy at `~/.gemini/config/skills/huddle`.
+  `~/.qoder/skills/huddle` (or `~/.qoder-cn/skills/huddle` for `qoderclicn`). Antigravity gets a copy at `~/.gemini/config/skills/huddle`.
 - Qoder CLI uses `~/.qoder/settings.json` for the `Bash(huddle:*)` rule in
-  `permissions.allow`. huddle reads Qoder CLI answers from
-  `~/.qoder/projects/<project-slug>/<session-id>.jsonl`.
+  `permissions.allow`; the China build (`qoderclicn`) uses `~/.qoder-cn/settings.json`.
+  huddle reads Qoder CLI answers from
+  `~/.qoder/projects/<project-slug>/<session-id>.jsonl` (or
+  `~/.qoder-cn/projects/<project-slug>/<session-id>.jsonl` for `qoderclicn`).
 - `%APPDATA%\huddle` on Windows or `~/.config/huddle/` on macOS and Linux holds
   your profiles (`agents.json`), each main agent's
   charter (`mains.json`) and the desktop apps' token (`mcp-token`)

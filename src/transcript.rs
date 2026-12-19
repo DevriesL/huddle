@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Locates the transcript file for a subagent or main agent.
 /// - Claude: `~/.claude/projects/*/<session_id>.jsonl` (or marker scan).
-/// - Qoder CLI: `~/.qoder/projects/*/<session_id>.jsonl` (or marker scan).
+/// - Qoder CLI: `~/.qoder-cn/projects/*/<session_id>.jsonl` (China build) or
+///   `~/.qoder/projects/*/<session_id>.jsonl` (international build), or marker scan.
 /// - Codex/Kimi/Grok/Agy: files modified since `launched_at` whose user input contains `marker`.
 ///   For Agy, delegate conversations (`SYSTEM_MESSAGE` only, no `USER_INPUT`) never match.
 pub fn find_transcript(kind: &str, session_id: &str, marker: &str, launched_at_secs: f64) -> String {
@@ -28,22 +29,32 @@ pub fn find_transcript_in_home(
 ) -> String {
     match kind {
         "claude" | "qodercli" => {
-            let config_dir = if kind == "qodercli" { ".qoder" } else { ".claude" };
-            let proj_root = home.join(config_dir).join("projects");
+            let proj_roots: Vec<PathBuf> = if kind == "qodercli" {
+                vec![
+                    home.join(".qoder-cn").join("projects"),
+                    home.join(".qoder").join("projects"),
+                ]
+            } else {
+                vec![home.join(".claude").join("projects")]
+            };
             if !session_id.is_empty() {
                 let target_name = format!("{session_id}.jsonl");
-                for dir in child_dirs(&proj_root) {
-                    let cand = dir.join(&target_name);
-                    if cand.is_file() {
-                        return cand.to_string_lossy().into_owned();
+                for proj_root in &proj_roots {
+                    for dir in child_dirs(proj_root) {
+                        let cand = dir.join(&target_name);
+                        if cand.is_file() {
+                            return cand.to_string_lossy().into_owned();
+                        }
                     }
                 }
             }
             if !marker.is_empty() {
                 let mut hits = Vec::new();
-                for dir in child_dirs(&proj_root) {
-                    for p in child_files_matching(&dir, "", ".jsonl") {
-                        hits.push(p);
+                for proj_root in &proj_roots {
+                    for dir in child_dirs(proj_root) {
+                        for p in child_files_matching(&dir, "", ".jsonl") {
+                            hits.push(p);
+                        }
                     }
                 }
                 return find_recent_matching(hits, launched_at_secs, |p| {
@@ -697,6 +708,16 @@ mod tests {
         assert_eq!(off, user_row.len() as i64);
         let (ans, found, _) = answer_after("qodercli", &got, off, "");
         assert!(found && ans == "QODER-MAIN");
+
+        // Qoder CLI China build: transcripts under ~/.qoder-cn.
+        let qoder_cn = home.join(".qoder-cn/projects/proj/qoder-cn-uuid-1.jsonl");
+        must_write(
+            &qoder_cn,
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"QODER-CN-ANS\"}]}}\n",
+        );
+        let got = find_transcript_in_home(&home, "qodercli", "qoder-cn-uuid-1", "", now);
+        assert_eq!(Path::new(&got), qoder_cn);
+        assert_eq!(last_answer("qodercli", &got), "QODER-CN-ANS");
 
         // 7. Claude marker discovery + FindMarkerOffset skipping earlier turns.
         let m2 = "message m-9a9b through huddle's MCP entry.";

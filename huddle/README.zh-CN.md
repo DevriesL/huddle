@@ -42,7 +42,7 @@
 - x64 的 Windows 10（1803 及以上）或 Windows 11、Apple 芯片的 macOS，或 Linux（x64 或
   arm64）
 - [herdr-app](https://herdr.dev)，或 herdr 0.9.5 及以上
-- 至少安装并登录 Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI（`qodercli`）中的一种
+- 至少安装并登录 Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI（`qodercli`，国内版为 `qoderclicn`）中的一种
 - 可选：ChatGPT 或 Claude 桌面端，用来在那里指挥你的 agent
 
 从 GitHub release 下载适合你平台的 ZIP。
@@ -180,10 +180,12 @@ Qoder CLI 尚未经过真实会话测试。
 
 - `~/.agents/skills/huddle/` 存放安装好的 skill 和程序。Codex、Kimi 和 Grok 从这里读取 skill。
   Claude Code 和 Qoder CLI
-  分别使用 `~/.claude/skills/huddle` 和 `~/.qoder/skills/huddle` 的符号链接。
+  分别使用 `~/.claude/skills/huddle` 和 `~/.qoder/skills/huddle`（国内版 `qoderclicn` 为 `~/.qoder-cn/skills/huddle`）的符号链接。
   Antigravity 使用 `~/.gemini/config/skills/huddle` 下的副本。
-- Qoder CLI 的 `Bash(huddle:*)` 规则保存在 `~/.qoder/settings.json` 的 `permissions.allow` 中。
-  huddle 从 `~/.qoder/projects/<project-slug>/<session-id>.jsonl` 读取 Qoder CLI 的回复。
+- Qoder CLI 的 `Bash(huddle:*)` 规则保存在 `~/.qoder/settings.json` 的 `permissions.allow` 中；
+  国内版 `qoderclicn` 使用 `~/.qoder-cn/settings.json`。
+  huddle 从 `~/.qoder/projects/<project-slug>/<session-id>.jsonl`（国内版为
+  `~/.qoder-cn/projects/<project-slug>/<session-id>.jsonl`）读取 Qoder CLI 的回复。
 - Windows 的 `%APPDATA%\huddle` 或 macOS、Linux 的 `~/.config/huddle/` 保存你的 profile（`agents.json`）、
   每个主 agent 的职责（`mains.json`）和桌面应用用的令牌（`mcp-token`）
 - Windows 的 `%LOCALAPPDATA%\huddle\run` 或 macOS、Linux 的 `/tmp/huddle-<用户 id>/` 或

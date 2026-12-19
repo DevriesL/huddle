@@ -309,25 +309,54 @@ fn opt_str_array(
     }
 }
 
+/// Executable names a kind may be installed under. Qoder CLI ships an
+/// international build (`qodercli`) and a China build (`qoderclicn`), plus
+/// short aliases (`qodercn`, `qoder`) used by herdr.
+pub fn cli_bin_names(kind: &str) -> &'static [&'static str] {
+    if kind == "qodercli" {
+        &["qodercli", "qoderclicn", "qodercn", "qoder"]
+    } else {
+        &[]
+    }
+}
+
 /// Locates the executable for one of the supported CLI kinds on PATH or known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
-    if let Some(found) = look_path(kind) {
-        return Some(found);
-    }
-    let bin_name = if cfg!(windows) {
-        format!("{kind}.exe")
+    let aliases = cli_bin_names(kind);
+    let names: Vec<&str> = if aliases.is_empty() {
+        vec![kind]
     } else {
-        kind.to_string()
+        aliases.to_vec()
     };
-    let mut candidates = Vec::new();
-    if let Ok(home) = paths::home_dir() {
-        if kind == "kimi" {
-            candidates.push(home.join(".kimi-code").join("bin").join(&bin_name));
+    for name in &names {
+        if let Some(found) = look_path(name) {
+            return Some(found);
         }
-        candidates.push(home.join(".local").join("bin").join(&bin_name));
     }
-    if cfg!(target_os = "macos") {
-        candidates.push(PathBuf::from("/opt/homebrew/bin").join(&bin_name));
+    let mut candidates = Vec::new();
+    for name in &names {
+        let bin_name = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        if let Ok(home) = paths::home_dir() {
+            if *name == "kimi" {
+                candidates.push(home.join(".kimi-code").join("bin").join(&bin_name));
+            }
+            if *name == "qoderclicn" || *name == "qodercn" {
+                candidates.push(
+                    home.join(".qoder-cn")
+                        .join("bin")
+                        .join(name)
+                        .join(&bin_name),
+                );
+            }
+            candidates.push(home.join(".local").join("bin").join(&bin_name));
+        }
+        if cfg!(target_os = "macos") {
+            candidates.push(PathBuf::from("/opt/homebrew/bin").join(&bin_name));
+        }
     }
     for c in candidates {
         if c.is_file() {

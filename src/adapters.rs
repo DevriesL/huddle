@@ -100,7 +100,20 @@ pub fn startup_gate(
     trusted: bool,
 ) -> Option<(&'static str, &'static [&'static [&'static str]])> {
     match kind {
-        "claude" | "qodercli" => {
+        "claude" => {
+            if trusted && screen.contains("Yes, I trust this folder") {
+                return Some(("trust", &[&["down"], &["enter"]]));
+            }
+        }
+        "qodercli" => {
+            // Qoder CLI asks "Do you trust the files in this folder?" with
+            // "Trust folder" first (selected by default), so Enter alone trusts it.
+            if trusted
+                && (screen.contains("Do you trust the files in this folder?")
+                    || screen.contains("Trust folder"))
+            {
+                return Some(("trust", &[&["enter"]]));
+            }
             if trusted && screen.contains("Yes, I trust this folder") {
                 return Some(("trust", &[&["down"], &["enter"]]));
             }
@@ -505,10 +518,10 @@ mod tests {
         assert!(uses_session_id("qodercli"));
         assert!(!needs_marker("qodercli"));
 
-        let screen = "Do you trust this folder?\nYes, I trust this folder";
+        let screen = "Do you trust the files in this folder?\n\u{276f} Trust folder\n  Don't trust and exit";
         let (gate, keys) = startup_gate("qodercli", screen, true).expect("trust gate");
         assert_eq!(gate, "trust");
-        assert_eq!(keys, &[&["down"][..], &["enter"][..]]);
+        assert_eq!(keys, &[&["enter"][..]]);
         assert!(startup_gate("qodercli", screen, false).is_none());
     }
 

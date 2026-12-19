@@ -124,8 +124,15 @@ impl Env {
         self.home.join(".claude").join("skills").join("huddle")
     }
 
+    /// Qoder CLI's config root: `~/.qoder-cn` for the China build (`qoderclicn`),
+    /// `~/.qoder` for the international build (`qodercli`). An existing directory
+    /// wins; otherwise the resolved executable's name decides.
+    pub fn qodercli_config_dir(&self) -> PathBuf {
+        qodercli_config_dir_in(&self.home, self.find_cli("qodercli").as_deref())
+    }
+
     pub fn qodercli_skill_path(&self) -> PathBuf {
-        self.home.join(".qoder").join("skills").join("huddle")
+        self.qodercli_config_dir().join("skills").join("huddle")
     }
 
     pub fn agy_skill_path(&self) -> PathBuf {
@@ -141,7 +148,7 @@ impl Env {
     }
 
     pub fn qodercli_settings_path(&self) -> PathBuf {
-        self.home.join(".qoder").join("settings.json")
+        self.qodercli_config_dir().join("settings.json")
     }
 
     pub fn agy_settings_path(&self) -> PathBuf {
@@ -565,6 +572,26 @@ impl Env {
             .as_deref()
             .ok_or_else(|| "skill source not set".to_string())?;
         copy_tree(src, &self.skill_home())
+    }
+}
+
+fn qodercli_config_dir_in(home: &Path, cli: Option<&Path>) -> PathBuf {
+    let cn = home.join(".qoder-cn");
+    let intl = home.join(".qoder");
+    let cn_bin = cli.is_some_and(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("qoderclicn") || n.starts_with("qodercn"))
+    });
+    // The China build always uses ~/.qoder-cn, even before that directory exists.
+    if cn_bin {
+        return cn;
+    }
+    // Otherwise prefer an existing international dir, then an existing China dir.
+    if intl.is_dir() || !cn.is_dir() {
+        intl
+    } else {
+        cn
     }
 }
 
@@ -1429,7 +1456,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok, agy or qodercli is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy or qodercli (or qoderclicn) is installed; install a coding agent first."
         );
         return 1;
     }
@@ -2201,6 +2228,57 @@ mod tests {
             let _ = fs::remove_dir_all(&old);
             let _ = fs::remove_dir_all(&new_src);
         }
+    }
+
+    #[test]
+    fn qodercli_cn_config_dir() {
+        let home = temp_dir("qodercn");
+        // Neither directory exists: the executable name decides.
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(qodercli_config_dir_in(&home, None), home.join(".qoder"));
+        // The China build's directory wins once it exists.
+        fs::create_dir_all(home.join(".qoder-cn")).unwrap();
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder-cn")
+        );
+        // A stale ~/.qoder does not divert the China build away from ~/.qoder-cn.
+        fs::create_dir_all(home.join(".qoder")).unwrap();
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder")
+        );
+        let env = Env {
+            home: home.clone(),
+            os: "darwin".into(),
+            arch: "arm64".into(),
+            xdg_config_home: home.join(".config").to_string_lossy().into_owned(),
+            config_dir: home.join(".config").join("huddle"),
+            runtime_dir: home.join("run"),
+            mcp_port: 47699,
+            path_env: String::new(),
+            service_mode: "none".into(),
+            skill_source: None,
+            version: "2.1.0".into(),
+            isolate_apps: true,
+            test_clis: Some(vec!["qodercli"]),
+            test_hc: Some(None),
+            test_herdr: Some(None),
+        };
+        assert_eq!(env.qodercli_settings_path(), home.join(".qoder-cn/settings.json"));
+        assert_eq!(env.qodercli_skill_path(), home.join(".qoder-cn/skills/huddle"));
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
