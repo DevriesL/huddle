@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "qodercli"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 
@@ -309,7 +309,7 @@ fn opt_str_array(
     }
 }
 
-/// Locates the executable for one of the five CLI kinds on PATH or known user install dirs.
+/// Locates the executable for one of the supported CLI kinds on PATH or known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
     if let Some(found) = look_path(kind) {
         return Some(found);
@@ -469,11 +469,16 @@ mod tests {
         let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
-            vec!["claude", "codex", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
+            vec![
+                "claude", "codex", "kimi", "kimi-scan", "grok", "qodercli", "agy", "agy-boost",
+                "agy-swarm"
+            ]
         );
         assert_eq!(cfg.limits.max_children, 4);
         assert_eq!(cfg.limits.max_subagents, 10);
         assert_eq!(cfg.mains["grok"].args, vec!["--allow", "Bash(huddle *)"]);
+        assert!(cfg.mains["qodercli"].args.is_empty());
+        assert_eq!(cfg.profiles["qodercli"].args, vec!["--permission-mode", "auto"]);
         assert_eq!(cfg.profiles["agy-boost"].after_start, vec!["/boost"]);
     }
 }

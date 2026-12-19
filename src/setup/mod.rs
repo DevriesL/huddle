@@ -33,6 +33,7 @@ fn herdr_integration_name(kind: &str) -> &'static str {
         "kimi" => "kimi",
         "grok" => "grok",
         "agy" => "antigravity-cli",
+        "qodercli" => "qodercli",
         _ => "",
     }
 }
@@ -123,6 +124,10 @@ impl Env {
         self.home.join(".claude").join("skills").join("huddle")
     }
 
+    pub fn qodercli_skill_path(&self) -> PathBuf {
+        self.home.join(".qoder").join("skills").join("huddle")
+    }
+
     pub fn agy_skill_path(&self) -> PathBuf {
         self.home
             .join(".gemini")
@@ -133,6 +138,10 @@ impl Env {
 
     pub fn claude_settings_path(&self) -> PathBuf {
         self.home.join(".claude").join("settings.json")
+    }
+
+    pub fn qodercli_settings_path(&self) -> PathBuf {
+        self.home.join(".qoder").join("settings.json")
     }
 
     pub fn agy_settings_path(&self) -> PathBuf {
@@ -522,12 +531,15 @@ impl Env {
                 cli: "agy",
             });
         }
+        let qodercli = self.qodercli_skill_path();
+        if self.cli_installed("qodercli") || qodercli.parent().is_some_and(|p| p.is_dir()) {
+            out.push(SkillTarget {
+                path: qodercli,
+                is_link: true,
+                cli: "Qoder CLI",
+            });
+        }
         out
-    }
-
-    pub fn claude_copy_owned_elsewhere(&self) -> bool {
-        let p = self.claude_skill_path();
-        p.is_dir() && !is_symlink(&p)
     }
 
     pub fn other_newer_copy(&self, source: &Path) -> Option<PathBuf> {
@@ -560,6 +572,10 @@ pub struct SkillTarget {
     pub path: PathBuf,
     pub is_link: bool,
     pub cli: &'static str,
+}
+
+fn skill_copy_owned_elsewhere(path: &Path) -> bool {
+    path.is_dir() && !is_symlink(path)
 }
 
 pub enum StepAction {
@@ -1100,13 +1116,16 @@ pub fn plan_install(env: &Env) -> PlanResult {
     }
 
     // 2. Per-CLI skill copies or links
-    let (mut claude_found, mut agy_found) = (false, false);
+    let (mut claude_found, mut agy_found, mut qodercli_found) = (false, false, false);
     for sc in env.skill_copies() {
         if sc.cli == "Claude Code" {
             claude_found = true;
         }
         if sc.cli == "agy" {
             agy_found = true;
+        }
+        if sc.cli == "Qoder CLI" {
+            qodercli_found = true;
         }
         if same_place(&sc.path, &home)
             || env
@@ -1117,9 +1136,10 @@ pub fn plan_install(env: &Env) -> PlanResult {
             continue;
         }
         if sc.is_link {
-            if env.claude_copy_owned_elsewhere() {
+            if skill_copy_owned_elsewhere(&sc.path) {
                 res.not_applicable.push(format!(
-                    "Claude Code skill ({}): owned by another skill installer, leaving untouched",
+                    "{} skill ({}): owned by another skill installer, leaving untouched",
+                    sc.cli,
                     sc.path.display()
                 ));
                 continue;
@@ -1155,6 +1175,10 @@ pub fn plan_install(env: &Env) -> PlanResult {
     if !agy_found {
         res.not_applicable
             .push("agy skill copy & allow rule: agy is not installed".into());
+    }
+    if !qodercli_found {
+        res.not_applicable
+            .push("Qoder CLI skill link & allow rule: qodercli is not installed".into());
     }
 
     // 3. PATH binary link (~/.local/bin/huddle -> installed binary)
@@ -1259,6 +1283,19 @@ pub fn plan_install(env: &Env) -> PlanResult {
         res.push(
             format!(
                 "allow {CLAUDE_RULE} in {} (a backup is written first), so Claude Code in auto mode may run huddle; Grok reads this rule too",
+                p.display()
+            ),
+            StepAction::AddRule {
+                path: p,
+                rule: CLAUDE_RULE,
+            },
+        );
+    }
+    if env.cli_installed("qodercli") && !rule_present(&env.qodercli_settings_path(), CLAUDE_RULE) {
+        let p = env.qodercli_settings_path();
+        res.push(
+            format!(
+                "allow {CLAUDE_RULE} in {} (a backup is written first), so Qoder CLI may run huddle without asking each time",
                 p.display()
             ),
             StepAction::AddRule {
@@ -1392,7 +1429,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok or agy is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy or qodercli is installed; install a coding agent first."
         );
         return 1;
     }
@@ -1558,12 +1595,13 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
     }
 
     // 6. Per-CLI skill links/copies
-    let claude_skill = env.claude_skill_path();
-    if is_symlink(&claude_skill) {
-        res.push(
-            format!("remove the link {}", claude_skill.display()),
-            StepAction::RemoveFile(claude_skill),
-        );
+    for skill in [env.claude_skill_path(), env.qodercli_skill_path()] {
+        if is_symlink(&skill) {
+            res.push(
+                format!("remove the link {}", skill.display()),
+                StepAction::RemoveFile(skill),
+            );
+        }
     }
     let agy_skill = env.agy_skill_path();
     if agy_skill.is_dir() && !is_symlink(&agy_skill) {
@@ -1574,15 +1612,16 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
     }
 
     // 7. Permission allow rules
-    if rule_present(&env.claude_settings_path(), CLAUDE_RULE) {
-        let p = env.claude_settings_path();
-        res.push(
-            format!("remove {CLAUDE_RULE} from {}", p.display()),
-            StepAction::RemoveRule {
-                path: p,
-                rule: CLAUDE_RULE,
-            },
-        );
+    for p in [env.claude_settings_path(), env.qodercli_settings_path()] {
+        if rule_present(&p, CLAUDE_RULE) {
+            res.push(
+                format!("remove {CLAUDE_RULE} from {}", p.display()),
+                StepAction::RemoveRule {
+                    path: p,
+                    rule: CLAUDE_RULE,
+                },
+            );
+        }
     }
     if rule_present(&env.agy_settings_path(), AGY_RULE) {
         let p = env.agy_settings_path();
@@ -1651,12 +1690,14 @@ pub fn run_uninstall(
     let code = run_steps(env, plan.steps, stdout, stderr);
 
     let _ = writeln!(stdout, "\nLeft in place:");
-    if env.claude_copy_owned_elsewhere() {
-        let _ = writeln!(
-            stdout,
-            "  - {}: your skill installer put it there; remove it the same way.",
-            env.claude_skill_path().display()
-        );
+    for skill in [env.claude_skill_path(), env.qodercli_skill_path()] {
+        if skill_copy_owned_elsewhere(&skill) {
+            let _ = writeln!(
+                stdout,
+                "  - {}: your skill installer put it there; remove it the same way.",
+                skill.display()
+            );
+        }
     }
     if !purge && env.config_dir.is_dir() {
         let _ = writeln!(
@@ -2030,7 +2071,7 @@ mod tests {
                 skill_source: Some(src.clone()),
                 version: "2.1.0".into(),
                 isolate_apps: true,
-                test_clis: Some(vec!["claude", "codex", "agy"]),
+                test_clis: Some(vec!["claude", "codex", "agy", "qodercli"]),
                 test_hc: Some(Some(PathBuf::from("/fake/bin/hc"))),
                 test_herdr: Some(None),
             };
@@ -2074,6 +2115,9 @@ mod tests {
             assert!(env.target_binary().is_file());
             assert!(env.config_dir.join("agents.json").is_file());
             assert!(rule_present(&env.claude_settings_path(), CLAUDE_RULE));
+            assert!(rule_present(&env.qodercli_settings_path(), CLAUDE_RULE));
+            assert!(is_symlink(&env.qodercli_skill_path()));
+            assert!(same_place(&env.qodercli_skill_path(), &env.skill_home()));
             assert!(rule_present(&env.agy_settings_path(), AGY_RULE));
             assert!(!env.codex_daemon_on());
             let (want_url, has_tok) = env.desired_mcp_url(true).unwrap();
@@ -2097,6 +2141,9 @@ mod tests {
             assert!(!env.agy_skill_path().exists());
             assert!(!is_symlink(&env.local_bin_link()));
             assert!(!rule_present(&env.claude_settings_path(), CLAUDE_RULE));
+            assert!(!rule_present(&env.qodercli_settings_path(), CLAUDE_RULE));
+            assert!(!is_symlink(&env.qodercli_skill_path()));
+            assert!(!env.qodercli_skill_path().exists());
             assert!(codex_mcp_url(&env.codex_config_path()).is_empty());
             let codex_after = fs::read_to_string(env.codex_config_path()).unwrap();
             assert_eq!(
@@ -2115,9 +2162,13 @@ mod tests {
             let new_src = make_fake_skill(os, arch, "2.1.0");
             env.skill_source = Some(new_src.clone());
 
+            // A separately installed Claude skill must not suppress Qoder's link.
+            fs::create_dir_all(env.claude_skill_path()).unwrap();
             out.clear();
             let code = run_install(&env, true, false, &mut Cursor::new(""), &mut out, &mut err);
             assert_eq!(code, 0);
+            assert!(!is_symlink(&env.claude_skill_path()));
+            assert!(is_symlink(&env.qodercli_skill_path()));
             let up_text = String::from_utf8_lossy(&out);
             assert!(up_text.contains("update huddle 2.0.0 to 2.1.0"));
             assert_eq!(fs::read(env.target_binary()).unwrap(), b"fake-binary-2.1.0");
@@ -2128,6 +2179,11 @@ mod tests {
             let mut doc_out = Vec::new();
             let _ = doctor::run_doctor(&env, &mut doc_out);
             let doc_text = String::from_utf8_lossy(&doc_out);
+            assert!(doc_text.contains(&format!(
+                "permission rule {CLAUDE_RULE} ({})",
+                env.qodercli_settings_path().display()
+            )));
+            assert!(!doc_text.contains("tested with )"));
             assert!(
                 doc_text.contains("agents.toml is from an earlier huddle and is no longer read"),
                 "doctor output:\n{doc_text}"

@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Locates the transcript file for a subagent or main agent.
 /// - Claude: `~/.claude/projects/*/<session_id>.jsonl` (or marker scan).
+/// - Qoder CLI: `~/.qoder/projects/*/<session_id>.jsonl` (or marker scan).
 /// - Codex/Kimi/Grok/Agy: files modified since `launched_at` whose user input contains `marker`.
 ///   For Agy, delegate conversations (`SYSTEM_MESSAGE` only, no `USER_INPUT`) never match.
 pub fn find_transcript(kind: &str, session_id: &str, marker: &str, launched_at_secs: f64) -> String {
@@ -26,8 +27,9 @@ pub fn find_transcript_in_home(
     launched_at_secs: f64,
 ) -> String {
     match kind {
-        "claude" => {
-            let proj_root = home.join(".claude").join("projects");
+        "claude" | "qodercli" => {
+            let config_dir = if kind == "qodercli" { ".qoder" } else { ".claude" };
+            let proj_root = home.join(config_dir).join("projects");
             if !session_id.is_empty() {
                 let target_name = format!("{session_id}.jsonl");
                 for dir in child_dirs(&proj_root) {
@@ -45,7 +47,7 @@ pub fn find_transcript_in_home(
                     }
                 }
                 return find_recent_matching(hits, launched_at_secs, |p| {
-                    file_has_user_marker("claude", p, marker)
+                    file_has_user_marker(kind, p, marker)
                 });
             }
             String::new()
@@ -228,7 +230,7 @@ pub fn last_answer(kind: &str, path: &str) -> String {
         return String::new();
     }
     match kind {
-        "claude" => claude_tail(path, 0),
+        "claude" | "qodercli" => claude_tail(path, 0),
         "codex" => codex_tail(path, 0),
         "kimi" => kimi_turn_end(path, 0).0,
         "grok" => grok_tail(path, 0),
@@ -248,7 +250,7 @@ pub fn answer_after(kind: &str, path: &str, offset: i64, prev_text: &str) -> (St
     }
     let eff = effective_transcript_path(kind, path);
     let text = match kind {
-        "claude" => claude_tail(&eff, offset),
+        "claude" | "qodercli" => claude_tail(&eff, offset),
         "codex" => codex_tail(&eff, offset),
         "grok" => grok_tail(&eff, offset),
         "agy" => agy_tail(&eff, offset),
@@ -323,7 +325,7 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
     };
     let row_type = obj_str(&root, "type").unwrap_or_default();
     match kind {
-        "claude" => {
+        "claude" | "qodercli" => {
             if row_type != "user" {
                 return false;
             }
@@ -581,7 +583,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_discovery_and_parsers_for_all_5_clis() {
+    fn transcript_discovery_and_parsers_for_all_6_clis() {
         let home = std::env::temp_dir().join(format!("huddle-tr-test-{}", random_hex(4)));
         let now = now_unix_f64();
         let marker = "[huddle] subagent test of api-claude (m-deadbeef)";
@@ -666,7 +668,37 @@ mod tests {
         let (ans, ok, _) = answer_after("agy", &got, 0, "");
         assert!(ok && ans == "AGY-FINAL");
 
-        // 6. Claude marker discovery + FindMarkerOffset skipping earlier turns.
+        // 6. Qoder CLI (by session UUID or a user marker).
+        let qoder_file = home.join(".qoder/projects/proj/qoder-uuid-1.jsonl");
+        must_write(
+            &qoder_file,
+            "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"QODER-ANS\"}]}}\n",
+        );
+        let got = find_transcript_in_home(&home, "qodercli", "qoder-uuid-1", "", now);
+        assert_eq!(Path::new(&got), qoder_file);
+        assert_eq!(last_answer("qodercli", &got), "QODER-ANS");
+        let (ans, ok, _) = answer_after("qodercli", &got, 0, "");
+        assert!(ok && ans == "QODER-ANS");
+
+        let marker2 = "message m-1234 through huddle's MCP entry.";
+        let qoder_main = home.join(".qoder/projects/proj/qoder-main.jsonl");
+        let user_row = format!(
+            "{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"[huddle] {marker2}\"}}]}}}}\n"
+        );
+        must_write(
+            &qoder_main,
+            &format!(
+                "{user_row}{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"QODER-MAIN\"}}]}}}}\n"
+            ),
+        );
+        let got = find_transcript_in_home(&home, "qodercli", "", marker2, now);
+        assert_eq!(Path::new(&got), qoder_main);
+        let off = find_marker_offset("qodercli", &got, marker2).expect("marker offset");
+        assert_eq!(off, user_row.len() as i64);
+        let (ans, found, _) = answer_after("qodercli", &got, off, "");
+        assert!(found && ans == "QODER-MAIN");
+
+        // 7. Claude marker discovery + FindMarkerOffset skipping earlier turns.
         let m2 = "message m-9a9b through huddle's MCP entry.";
         let claude_main = home.join(".claude/projects/proj/main-session.jsonl");
         must_write(

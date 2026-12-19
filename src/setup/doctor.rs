@@ -1,7 +1,8 @@
 use super::service;
 use super::{
     claude_desktop_mcp_config, codex_mcp_url, first_line, is_symlink, non_empty, path_contains_dir,
-    rule_present, run_quick_cmd, same_place, same_tree, version_of, Env, AGY_RULE, CLAUDE_RULE,
+    rule_present, run_quick_cmd, same_place, same_tree, skill_copy_owned_elsewhere, version_of, Env,
+    AGY_RULE, CLAUDE_RULE,
 };
 use crate::client;
 use crate::config;
@@ -207,7 +208,7 @@ fn check_install(env: &Env, r: &mut Report<'_>) {
     for sc in env.skill_copies() {
         if sc.is_link {
             let ok = (is_symlink(&sc.path) && same_place(&sc.path, &home))
-                || env.claude_copy_owned_elsewhere();
+                || skill_copy_owned_elsewhere(&sc.path);
             r.check(
                 ok,
                 &format!("{} reads the skill ({})", sc.cli, sc.path.display()),
@@ -298,14 +299,18 @@ fn check_install(env: &Env, r: &mut Report<'_>) {
             fix,
         );
     }
-    if env.cli_installed("claude") {
-        let p = env.claude_settings_path();
-        let ok = rule_present(&p, CLAUDE_RULE);
-        r.check(
-            ok,
-            &format!("permission rule {CLAUDE_RULE} ({})", p.display()),
-            fix,
-        );
+    for (kind, p) in [
+        ("claude", env.claude_settings_path()),
+        ("qodercli", env.qodercli_settings_path()),
+    ] {
+        if env.cli_installed(kind) {
+            let ok = rule_present(&p, CLAUDE_RULE);
+            r.check(
+                ok,
+                &format!("permission rule {CLAUDE_RULE} ({})", p.display()),
+                fix,
+            );
+        }
     }
     if env.cli_installed("agy") {
         let p = env.agy_settings_path();
@@ -491,7 +496,13 @@ fn check_tool_version(
     let (_, out) = run_quick_cmd(Duration::from_secs(timeout_secs), None, bin, &["--version"]);
     let ver = extract_semver(&out);
     let expected = verified_version(name);
-    if ver == expected {
+    if expected.is_empty() {
+        if ver == "?" {
+            r.line("warn", &format!("{name} {ver}"), hint);
+        } else {
+            r.line("ok", &format!("{name} {ver}"), "");
+        }
+    } else if ver == expected {
         if show_path {
             r.line("ok", &format!("{name} {ver} ({})", bin.display()), "");
         } else {
@@ -598,7 +609,7 @@ fn check_clis(env: &Env, r: &mut Report<'_>) {
     check_cli_login(env, r, "grok", "Grok", &["models"], "grok login", 25);
     r.line(
         "info",
-        "Claude, Kimi and agy logins cannot be checked without starting a session; huddle selftest does",
+        "Claude, Kimi, Qoder CLI and agy logins cannot be checked without starting a session; huddle selftest does",
         "",
     );
 }
@@ -623,4 +634,14 @@ fn check_cli_login(
         &format!("{label} login: {}", non_empty(&first, "?")),
         fix,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qodercli_has_no_verified_version() {
+        assert_eq!(verified_version("qodercli"), "");
+    }
 }
