@@ -546,7 +546,7 @@ impl Hub {
             self.allocate_main_identity(&project, &profile.kind, &opts.name)?;
 
         let identity = main_identity(&agent_id, &cwd);
-        let session_id = if profile.kind == "claude" {
+        let session_id = if matches!(profile.kind.as_str(), "claude" | "pi") {
             new_uuid_v4()
         } else {
             String::new()
@@ -657,6 +657,8 @@ impl Hub {
         let has_prompt = !prompt.is_empty();
         let marker = if has_prompt && opts.from_mcp {
             mcp_message_marker(&op_id)
+        } else if has_prompt && profile.kind == "pi" {
+            format!("[huddle] start {op_id}")
         } else {
             String::new()
         };
@@ -781,7 +783,7 @@ impl Hub {
         let msg = adapters::first_message(
             &sp.profile.kind,
             &sp.identity,
-            "",
+            if sp.from_mcp { "" } else { op.marker_str() },
             &body,
             &sp.profile.after_start,
         );
@@ -1860,7 +1862,7 @@ impl Hub {
 
                 let since = *idle_since.get_or_insert_with(Instant::now);
 
-                if op.transcript_path_str().is_empty() {
+                if op.cli != "pi" && op.transcript_path_str().is_empty() {
                     let found_path = transcript::find_transcript(
                         &op.cli,
                         op.session_id_str(),
@@ -1876,7 +1878,14 @@ impl Hub {
                 let mut text = String::new();
                 let mut found = false;
                 let tpath = op.transcript_path_str();
-                if !tpath.is_empty() {
+                if op.cli == "pi" {
+                    if let Some(reply) = transcript::pi_answer(
+                        rec.folder(), op.session_id_str(), op.marker_str(), since_unix,
+                    ) {
+                        text = reply;
+                        found = true;
+                    }
+                } else if !tpath.is_empty() {
                     let marker = op.marker_str();
                     if !marker.is_empty() {
                         if let Some(marker_off) =
@@ -1899,6 +1908,10 @@ impl Hub {
                 }
 
                 if found || since.elapsed() > Duration::from_secs(10) {
+                    if !found && op.cli == "pi" && op.stop_requested_val() == 0.0 {
+                        self.finish_op(op, "error", "", "No matching final Pi reply.");
+                        return;
+                    }
                     if !found && !op.transcript_path_str().is_empty() && op.marker_str().is_empty() {
                         let last = transcript::last_answer(&op.cli, op.transcript_path_str());
                         if !last.is_empty()

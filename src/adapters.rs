@@ -32,7 +32,7 @@ pub fn launch_args(
     log_path: &str,
 ) -> Vec<String> {
     match kind {
-        "claude" => {
+        "claude" | "pi" => {
             let mut args = base.to_vec();
             if !session_id.is_empty() {
                 args.push("--session-id".into());
@@ -429,6 +429,22 @@ pub fn kimi_default_model() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_launch_keeps_marker_and_leaves_trust_to_user() {
+        let sid = "e33a1cc1-b645-468c-b137-10e093c16db9";
+        let args = launch_args("pi", &["--offline".into()], "agent identity", sid, "");
+        assert_eq!(
+            args,
+            ["--offline", "--session-id", sid, "--append-system-prompt", "agent identity"]
+        );
+        assert!(needs_marker("pi"));
+        assert_eq!(
+            first_message("pi", "agent identity", "[huddle] m-1", "task", &[]),
+            "[huddle] m-1\n\ntask"
+        );
+        assert!(startup_gate("pi", "Trust this folder? Trust and continue", true).is_none());
+    }
 
     #[test]
     fn launch_args_gates_and_first_message() {

@@ -16,6 +16,7 @@ const VERIFIED_VERSIONS: &[(&str, &str)] = &[
     ("kimi", "2.7.3"),
     ("grok", "1.0.92"),
     ("agy", "1.5.18"),
+    ("pi", "1.10.0"),
 ];
 
 fn verified_version(name: &str) -> &'static str {
@@ -598,7 +599,7 @@ fn check_clis(env: &Env, r: &mut Report<'_>) {
     check_cli_login(env, r, "grok", "Grok", &["models"], "grok login", 25);
     r.line(
         "info",
-        "Claude, Kimi and agy logins cannot be checked without starting a session; huddle selftest does",
+        "Claude, Kimi, agy and Pi logins are checked by huddle selftest",
         "",
     );
 }

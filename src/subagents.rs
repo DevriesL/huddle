@@ -569,7 +569,12 @@ impl Hub {
         } else {
             let marker = format!("m-{}", random_hex(4));
             let line = format!("[huddle] subagent {} of {} ({marker})", args.name, caller.id);
-            (String::new(), line)
+            let session_id = if profile.kind == "pi" {
+                new_uuid_v4()
+            } else {
+                String::new()
+            };
+            (session_id, line)
         };
 
         let wanted_mode = adapters::wanted_mode(&profile.kind, &profile.args);
@@ -1236,7 +1241,7 @@ impl Hub {
 
                 let since = *idle_since.get_or_insert_with(Instant::now);
 
-                if tr.transcript_path_str().is_empty() {
+                if at.kind != "pi" && tr.transcript_path_str().is_empty() {
                     let found_path = transcript::find_transcript(
                         &at.kind,
                         tr.session_id_str(),
@@ -1249,13 +1254,25 @@ impl Hub {
                     }
                 }
 
-                let (mut text, found, next_off) = transcript::answer_after(
-                    &at.kind,
-                    tr.transcript_path_str(),
-                    tr.mark_offset_val(),
-                    tr.mark_text_str(),
-                );
+                let (mut text, found, next_off) = if at.kind == "pi" {
+                    let answer = transcript::pi_answer(
+                        rec.folder(), tr.session_id_str(), tr.marker_str(), tr.started,
+                    );
+                    let found = answer.is_some();
+                    (answer.unwrap_or_default(), found, 0)
+                } else {
+                    transcript::answer_after(
+                        &at.kind,
+                        tr.transcript_path_str(),
+                        tr.mark_offset_val(),
+                        tr.mark_text_str(),
+                    )
+                };
                 if found || since.elapsed() > Duration::from_secs(10) {
+                    if !found && at.kind == "pi" && tr.stop_requested_val() == 0.0 {
+                        self.complete_turn(at, tr, "error", "", "No matching final Pi reply.");
+                        return;
+                    }
                     if !found && !tr.transcript_path_str().is_empty() {
                         let last = transcript::last_answer(&at.kind, tr.transcript_path_str());
                         if !last.is_empty()
@@ -1533,6 +1550,12 @@ impl Hub {
                 }
             }
 
+            // Pi can branch within a session. Match this turn's user entry even
+            // when the answer is identical to the previous one.
+            if sub.kind == "pi" {
+                marker = format!("[huddle] turn {next_n} (m-{})", random_hex(8));
+            }
+
             let tr = TurnRecord {
                 sub_id: Some(sub.id.clone()),
                 addr: Some(sub.terminal.clone()),
@@ -1587,7 +1610,11 @@ impl Hub {
 
         let hub = Arc::clone(self);
         let at_bg = Arc::clone(&at);
-        let prompt = args.prompt;
+        let prompt = if sub.kind == "pi" {
+            format!("{}\n\n{}", tr.marker_str(), args.prompt)
+        } else {
+            args.prompt
+        };
         crate::util::spawn_thread(Box::new(move || {
             let _guard = ActiveTurnGuard {
                 hub: Arc::clone(&hub),

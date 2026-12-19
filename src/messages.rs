@@ -9,6 +9,7 @@ pub fn display_name(kind: &str) -> &str {
         "kimi" => "Kimi",
         "grok" => "Grok",
         "agy" => "Antigravity",
+        "pi" => "Pi",
         _ => kind,
     }
 }
@@ -170,6 +171,7 @@ mod tests {
 
     #[test]
     fn message_formats_match_go() {
+        assert_eq!(display_name("pi"), "Pi");
         let sender = sample_agent("api-claude", "claude", "/tmp/api");
         assert_eq!(
             format_tell(Some(&sender), "cli", "hello"),

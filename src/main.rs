@@ -116,7 +116,7 @@ fn main() {
         "ask" => run_ask(rest),
         "reply" => run_reply(rest),
         "inbox" => run_inbox(rest),
-        "claude" | "codex" | "kimi" | "grok" | "agy" => run_start_main(cmd, rest),
+        _ if config::KINDS.contains(&cmd) => run_start_main(cmd, rest),
         "_startup" => run_herdr_hook("startup"),
         "_detected" => run_herdr_hook("detected"),
         "_closed" => run_herdr_hook("closed"),
@@ -229,7 +229,7 @@ commands:
   peek NAME [-n LINES]                            show a subagent's screen
   answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
   <cli> [-C DIR] [-n NAME] [--profile P] [--session herdr-app|NAME] [prompt...]
-                                                  start a main agent (claude, codex, kimi, grok, agy)
+                                                  start a main agent (claude, codex, kimi, grok, agy, pi)
   mcp-url                                         print the MCP URL with auth token in the path
   mcp                                             stdio-to-HTTP JSON-RPC bridge for desktop MCP clients
 ";
@@ -1361,7 +1361,7 @@ fn run_selftest(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(v) = a.strip_prefix("--timeout=") {
             opts.timeout_secs = parse_timeout("selftest", v, true)?;
         } else if a == "-h" || a == "--help" {
-            println!("usage: huddle selftest [claude|codex|kimi|grok|agy...] [--backend hc|herdr] [--keep] [--timeout S]");
+            println!("usage: huddle selftest [claude|codex|kimi|grok|agy|pi...] [--backend hc|herdr] [--keep] [--timeout S]");
             return Ok(());
         } else if a.starts_with('-') {
             return Err(unknown_flag("selftest", a));

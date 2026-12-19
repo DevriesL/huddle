@@ -3,7 +3,7 @@
 [English](README.md)
 
 让你的 coding agent 协同工作。huddle 让你在 [herdr-app](https://herdr.dev) 或 herdr
-里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI）能互相找到、
+里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Pi）能互相找到、
 互相求助，还能把活交给任意一种 CLI 的子 agent。你还可以在桌面上的 ChatGPT 或 Claude
 里指挥它们所有人。
 
@@ -42,7 +42,7 @@
 - x64 的 Windows 10（1803 及以上）或 Windows 11、Apple 芯片的 macOS，或 Linux（x64 或
   arm64）
 - [herdr-app](https://herdr.dev)，或 herdr 0.9.5 及以上
-- 至少装好并登录以下之一：Claude Code、Codex、Kimi Code、Grok、Antigravity CLI
+- 至少装好并登录以下之一：Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Pi
 - 可选：ChatGPT 或 Claude 桌面端，用来在那里指挥你的 agent
 
 从 GitHub release 下载适合你平台的 ZIP。
@@ -117,13 +117,21 @@ huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，�
 ## 子 agent 的 profile
 
 profile 就是一个 CLI 加上它的参数，默认有 `claude`、`codex`、`kimi`、`kimi-scan`、
-`grok`、`agy`、`agy-boost`、`agy-swarm`。每个都用该 CLI 的默认模型，运行在它的自动审查
-模式下：常规工作不停顿，有风险的操作由 CLI 自己的审查机制判断（Kimi 没有审查机制，会先
-问）。你可以编辑配置目录下的 `agents.json` 来修改或添加 profile（比如指定模型和推理强度的
+`grok`、`agy`、`agy-boost`、`agy-swarm`、`pi`。各自使用对应 CLI 的默认模型，工具权限见下文。
+你可以编辑配置目录下的 `agents.json` 来修改或添加 profile（比如指定模型和推理强度的
 Codex profile），或调整上限（默认每个 agent 同时最多 4 个子 agent，总共 10 个；
 `max_subagents` 设为 0 就不限总数）。
 Windows 的配置目录是 `%APPDATA%\huddle`，macOS 和 Linux 的是 `~/.config/huddle`。
 `huddle profiles` 显示 agent 看到的内容。
+
+### Pi Coding Agent
+
+用 `huddle pi` 启动主 agent，或用 `huddle spawn pi -n review "审查本次改动"` 启动子 agent。
+已有用户配置优先于内置配置。可在现有 `profiles` 数组中追加 `{"name":"pi","kind":"pi","args":[],"use":"Pi Coding Agent"}`。
+
+请使用启用 OSC 7501 和会话存储的交互式 Pi。huddle 会新建会话，按轮次在 Pi 的 JSONL
+记录中匹配回复。请保留默认存储位置，或让 Pi 与 huddle 后台服务使用相同的
+`PI_CODING_AGENT_DIR` 或 `PI_CODING_AGENT_SESSION_DIR`。缺少最终回复或归属不明时会报错。
 
 ## 命令
 
@@ -134,7 +142,7 @@ huddle peers                   # 本 session 的主 agent（在 herdr-app 和 he
 huddle rename api-claude auth  # 给主 agent 改个更好懂的名字
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
-huddle claude -C ~/code/api    # 在本 session 新开一个标签页，在那里起主 agent（或 codex、kimi、grok、agy）
+huddle claude -C ~/code/api    # 在本 session 新开一个标签页，在那里起主 agent（或 codex、kimi、grok、agy、pi）
 huddle selftest                # 让每个已安装的 CLI 真实地跑一遍 huddle（每个一小轮）
 huddle mcp-url                 # 给桌面应用用的地址
 huddle uninstall               # 撤销安装（--purge 会同时删掉 profile、职责和令牌）
@@ -165,6 +173,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 - 子 agent 的操作由它的 CLI 自己的审查机制把关：Claude Code 的 auto 模式、Codex 的自动
   审查、Grok 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会先问。想换一种
   运行方式，修改 profile 的参数即可。
+- Pi 默认可以直接写文件、执行 shell 命令。请在可信目录中使用，并按需通过 profile 限制工具。
+  huddle 不会代为确认 Pi 的项目信任提示。
 
 ## 排查问题
 

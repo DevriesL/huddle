@@ -31,6 +31,33 @@ pub fn input_empty(screen_ansi: &str) -> bool {
     false
 }
 
+/// Pi's stock editor has no prompt glyph. Only accept an empty editor
+/// between two full rules near the footer, never a prompt in the transcript.
+pub fn pi_input_empty(screen: &str) -> bool {
+    let is_rule = |line: &str| line.len() >= 10 * '─'.len_utf8() && line.chars().all(|c| c == '─');
+    let mut below = Vec::new();
+    let mut in_editor = false;
+    let mut blank = false;
+    for row in screen.lines().rev().take(12) {
+        let plain = strip_sgr(row);
+        let line = plain.trim();
+        if is_rule(line) {
+            if in_editor {
+                return blank && !has_dialog_footer(&below.join(" "));
+            }
+            in_editor = true;
+        } else if in_editor {
+            if !line.is_empty() {
+                return false;
+            }
+            blank = true;
+        } else {
+            below.push(plain);
+        }
+    }
+    false
+}
+
 fn is_prompt_line(plain: &str) -> bool {
     let rest = plain.trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\x0b', '│', '┃']);
     let mut chars = rest.chars();
@@ -157,6 +184,17 @@ fn match_sgr(bytes: &[u8], start: usize) -> Option<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_uses_an_empty_framed_editor() {
+        let rule = "\x1b[90m──────────────────────────\x1b[0m";
+        let screen = |body: &str| format!("❯ \n{rule}\n{body}\n{rule}\n~/code\n0%/128k");
+        assert!(pi_input_empty(&screen("\x1b[7m \x1b[0m")));
+        assert!(!pi_input_empty(&screen("draft")));
+        assert!(!pi_input_empty(&screen("line one\n  ")));
+        assert!(!pi_input_empty(&format!("{}\nEnter to confirm", screen(""))));
+        assert!(!pi_input_empty("❯ \n"));
+    }
 
     #[test]
     fn input_empty_matches_go_cases_including_codex_guillemet() {

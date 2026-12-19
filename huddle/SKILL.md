@@ -1,6 +1,6 @@
 ---
 name: huddle
-description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy) talk to each other and run subagents of any of those CLIs. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, or when a piece of work suits a subagent on another CLI. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
+description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy, Pi) talk to each other and run subagents of any of those CLIs. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, or when a piece of work suits a subagent on another CLI. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
 ---
 
 # huddle
@@ -117,6 +117,8 @@ them: it always arrives as a prompt.
 
 ## Subagents
 
+Pi can run commands and write files without confirmation. Use a Pi profile with tools appropriate to the task.
+
 A subagent works like a native subagent: you give it a prompt, its final
 message comes back to you, and you can continue the conversation.
 
@@ -138,7 +140,7 @@ huddle close auth-fix        # done with it
   **Claude Code**: run them with `run_in_background`; you are notified when
   the turn ends. The task's output file stays empty until then, so wait for
   the notification (`huddle ls` / `huddle peek` show progress).
-  **Codex, Kimi, Grok, agy**: add `--no-wait`; the result arrives as a
+  **Codex, Kimi, Grok, agy, Pi**: add `--no-wait`; the result arrives as a
   `[huddle] subagent ...` message when you are idle. Only a subagent's
   latest such message waits, and none comes once `huddle wait` or
   `huddle result` has shown you that turn or once you close the subagent.

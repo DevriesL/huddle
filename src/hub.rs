@@ -90,6 +90,7 @@ fn map_app_word(app: &str) -> &'static str {
         "kimi" | "kimi-code" | "kimi-cli" => "kimi",
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
+        "pi" => "pi",
         _ => "",
     }
 }
@@ -109,6 +110,7 @@ fn map_argv0(argv0: &str) -> &'static str {
         "kimi" | "kimi-code" => "kimi",
         "grok" => "grok",
         "agy" => "agy",
+        "pi" => "pi",
         _ => "",
     }
 }
@@ -1713,7 +1715,12 @@ impl Hub {
                 && rec.labels.get(LABEL_TIER).map(String::as_str) == Some("main")
             {
                 if let Ok(ansi) = self.backend.read_ansi(&addr) {
-                    if !screen::input_empty(&ansi) {
+                    let empty = if detect_kind(&rec) == "pi" {
+                        screen::pi_input_empty(&ansi)
+                    } else {
+                        screen::input_empty(&ansi)
+                    };
+                    if !empty {
                         note_wait(&addr, "its input box has text in it".to_string());
                         if !wake.wait_timeout(&self.stop, Duration::from_secs(2)) {
                             return DeliveryOutcome::Interrupted;
@@ -2814,7 +2821,13 @@ mod tests {
         assert_eq!(detect_kind(&r), "kimi");
         r.status_app = "antigravity".into();
         assert_eq!(detect_kind(&r), "agy");
+        r.status_app = "pi".into();
+        r.foreground_argv = vec!["node".into()];
+        assert_eq!(detect_kind(&r), "pi");
         r.status_app = "unknown".into();
+        assert_eq!(detect_kind(&r), "");
+        r.foreground_argv = vec!["/usr/local/bin/pi".into()];
+        assert_eq!(detect_kind(&r), "pi");
         r.foreground_argv = vec!["/opt/homebrew/bin/codex".into()];
         assert_eq!(detect_kind(&r), "codex");
         r.state = "finished".into();

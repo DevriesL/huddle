@@ -4,7 +4,7 @@
 
 Your coding agents, working together. huddle lets the agents you run in
 [herdr-app](https://herdr.dev) or herdr (Claude Code, Codex, Kimi Code, Grok,
-Antigravity CLI) find each other, ask each other for help, and hand work to
+Antigravity CLI, Pi) find each other, ask each other for help, and hand work to
 subagents on any of those CLIs. And you can direct all of them from ChatGPT
 or Claude on your desktop.
 
@@ -49,7 +49,7 @@ approve; what you send from your desktop or your own terminal counts as you.
 - Windows 10 (1803+) or Windows 11 on x64, macOS on Apple silicon, or Linux
   (x64 or arm64)
 - [herdr-app](https://herdr.dev), or herdr 0.9.5 or newer
-- At least one of: Claude Code, Codex, Kimi Code, Grok, Antigravity CLI,
+- At least one of: Claude Code, Codex, Kimi Code, Grok, Antigravity CLI, or Pi,
   installed and logged in
 - Optional: ChatGPT or Claude desktop, to direct your agents from there
 
@@ -141,15 +141,27 @@ command form for apps that start a program instead.
 ## Subagent profiles
 
 A profile is a CLI plus its arguments: `claude`, `codex`, `kimi`,
-`kimi-scan`, `grok`, `agy`, `agy-boost`, `agy-swarm` by default. Each runs on
-that CLI's default model in its auto-review mode: routine work runs without
-stopping, and the CLI's own reviewer judges risky actions (Kimi, which has no
-reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on Windows
+`kimi-scan`, `grok`, `agy`, `agy-boost`, `agy-swarm`, `pi` by default.
+Each profile uses its CLI's default model. See Privacy and safety for tool permissions.
+Edit `agents.json` in `%APPDATA%\huddle` on Windows
 or `~/.config/huddle` on macOS and Linux to change them, add your
 own (for example a Codex profile on a specific model and reasoning effort), or
 change the limits (by default 4 live subagents per agent, 10 in total; set
 `max_subagents` to 0 for no total limit). `huddle profiles` shows what your
 agents see.
+
+### Pi Coding Agent
+
+Run `huddle pi` for a main agent or `huddle spawn pi -n review "Review this diff"`
+for a subagent. Existing user configs take precedence over the bundled profiles.
+To add Pi to one, append
+`{"name":"pi","kind":"pi","args":[],"use":"Pi Coding Agent"}` to `profiles`.
+
+Use interactive Pi with OSC 7501 and session storage enabled. huddle starts a
+fresh session and matches each reply to the corresponding user turn in Pi's
+JSONL history. Keep the default session location or set the same
+`PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR` for Pi and the huddle
+service. A missing or ambiguous final answer is reported as an error.
 
 ## Commands
 
@@ -160,7 +172,7 @@ huddle peers                   # main agents in this session (every session when
 huddle rename api-claude auth  # give a main agent a better name
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
-huddle claude -C ~/code/api    # start a main agent there, in a new tab in this session (or codex, kimi, grok, agy)
+huddle claude -C ~/code/api    # start a main agent there, in a new tab in this session (or codex, kimi, grok, agy, pi)
 huddle selftest                # drive each installed CLI through huddle for real (a short turn each)
 huddle mcp-url                 # the address for a desktop app
 huddle uninstall               # undo the install (--purge also removes profiles, charters and the token)
@@ -199,6 +211,9 @@ agents use the `huddle` command.
   auto mode, Codex's auto-review, Grok's and Antigravity's auto mode. Kimi has
   no reviewer; it asks before sensitive actions. Change a profile's arguments
   to run it differently.
+- Pi can write files and run shell commands without prompting by default.
+  Use a trusted workspace and restrict tools in your Pi profile as needed.
+  huddle does not accept Pi trust dialogs on your behalf.
 
 ## Troubleshooting
 

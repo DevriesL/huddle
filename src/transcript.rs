@@ -131,6 +131,200 @@ pub fn find_transcript_in_home(
     }
 }
 
+/// Resolve only Pi's persisted active branch. An unbound terminal must have
+/// exactly one recent session containing this turn's user marker.
+pub fn pi_answer(cwd: &str, session_id: &str, marker: &str, launched_at: f64) -> Option<String> {
+    let cwd = pi_cwd(cwd);
+    if !Path::new(&cwd).is_absolute() || marker.trim().is_empty() {
+        return None;
+    }
+    let env_dir = |name| {
+        std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+    };
+    let dir = pi_session_dir(
+        &cwd,
+        env_dir("PI_CODING_AGENT_DIR"),
+        env_dir("PI_CODING_AGENT_SESSION_DIR"),
+    )?;
+    pi_answer_in(&dir, &cwd, session_id, marker, launched_at)
+}
+
+fn pi_session_dir(cwd: &str, agent: Option<PathBuf>, sessions: Option<PathBuf>) -> Option<PathBuf> {
+    let resolve = |path: PathBuf| match path.strip_prefix("~") {
+        Ok(rest) => Some(paths::home_dir().ok()?.join(rest)),
+        Err(_) => Some(Path::new(cwd).join(path)),
+    };
+    if let Some(dir) = sessions {
+        return resolve(dir);
+    }
+    let agent = match agent {
+        Some(dir) => resolve(dir)?,
+        None => paths::home_dir().ok()?.join(".pi/agent"),
+    };
+    let path = cwd.strip_prefix(['/', '\\']).unwrap_or(cwd).replace(['/', '\\', ':'], "-");
+    Some(agent.join("sessions").join(format!("--{path}--")))
+}
+
+fn pi_cwd(cwd: &str) -> String {
+    // Rust canonicalize() returns verbatim paths on Windows, unlike Node's cwd.
+    #[cfg(windows)]
+    let cwd = cwd.replace('/', "\\").replacen(r"\\?\UNC\", r"\\", 1);
+    #[cfg(windows)]
+    let cwd = cwd.strip_prefix(r"\\?\").unwrap_or(&cwd);
+    Path::new(cwd)
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn pi_answer_in(
+    dir: &Path,
+    cwd: &str,
+    session_id: &str,
+    marker: &str,
+    launched_at: f64,
+) -> Option<String> {
+    let suffix = if session_id.is_empty() {
+        ".jsonl".into()
+    } else {
+        format!("_{session_id}.jsonl")
+    };
+    let encoded = json::to_string(marker);
+    let needle = &encoded[1..encoded.len() - 1];
+    let mut answer = None;
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if !entry.file_name().to_string_lossy().ends_with(&suffix)
+            || !entry.file_type().ok()?.is_file()
+        {
+            continue;
+        }
+        let modified = entry.metadata().ok()?.modified().ok()?;
+        if modified.duration_since(UNIX_EPOCH).ok()?.as_secs_f64() + 3.0 < launched_at {
+            continue;
+        }
+        let mut reader = BufReader::new(File::open(entry.path()).ok()?);
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let Ok(Value::Object(header)) = json::from_str::<Value>(&line) else {
+            continue;
+        };
+        let Some(id) = obj_str(&header, "id") else { continue };
+        let Some(folder) = obj_str(&header, "cwd").map(|s| pi_cwd(&s)) else {
+            continue;
+        };
+        if obj_str(&header, "type").as_deref() != Some("session")
+            || id.is_empty()
+            || (!session_id.is_empty() && id != session_id)
+            || !(folder == cwd || (cfg!(windows) && folder.to_lowercase() == cwd.to_lowercase()))
+        {
+            continue;
+        }
+        // Skip potentially large tool results and images before the marker.
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).ok()? == 0 {
+                break;
+            }
+            if !line.contains(needle) {
+                continue;
+            }
+            let Value::Object(row) = json::from_str::<Value>(&line).ok()? else {
+                return None;
+            };
+            if !pi_user_marker(&row, marker) {
+                continue;
+            }
+            if answer.is_some() || !line.ends_with('\n') {
+                return None;
+            }
+            answer = Some(pi_turn(reader, obj_str(&row, "id")?, marker)?);
+            break;
+        }
+    }
+    answer
+}
+
+fn pi_user_marker(row: &json::Object, marker: &str) -> bool {
+    let Some(Value::Object(msg)) = row.get("message") else {
+        return false;
+    };
+    obj_str(row, "type").as_deref() == Some("message")
+        && obj_str(msg, "role").as_deref() == Some("user")
+        && match msg.get("content") {
+            Some(Value::String(s)) => s.contains(marker),
+            Some(Value::Array(parts)) => parts.iter().any(|part| {
+                matches!(part, Value::Object(p)
+                    if obj_str(p, "type").as_deref() == Some("text")
+                        && obj_str(p, "text").is_some_and(|s| s.contains(marker)))
+            }),
+            _ => false,
+        }
+}
+
+fn pi_turn(mut reader: impl BufRead, anchor: String, marker: &str) -> Option<String> {
+    // Pi restores the last entry as leaf. Propagate answers only down the
+    // marked subtree, stopping at the next user, without retaining tool output.
+    let mut leaf = anchor;
+    let mut branch = BTreeMap::from([(leaf.clone(), None)]);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        if !line.ends_with('\n') {
+            return None;
+        }
+        let Value::Object(row) = json::from_str::<Value>(&line).ok()? else {
+            return None;
+        };
+        leaf = obj_str(&row, "id")?;
+        if branch.contains_key(&leaf) || pi_user_marker(&row, marker) {
+            return None;
+        }
+        let Some(parent) = obj_str(&row, "parentId") else {
+            continue;
+        };
+        let Some(mut reply) = branch.get(&parent).cloned() else {
+            continue;
+        };
+        if obj_str(&row, "type")? == "message" {
+            let Value::Object(msg) = row.get("message")? else {
+                return None;
+            };
+            match obj_str(msg, "role")?.as_str() {
+                "user" => continue,
+                "assistant" => reply = pi_stop_text(msg).map(std::rc::Rc::new),
+                "toolResult" => reply = None,
+                _ => {}
+            }
+        }
+        branch.insert(leaf.clone(), reply);
+    }
+    branch.get(&leaf)?.as_deref().cloned()
+}
+
+fn pi_stop_text(msg: &json::Object) -> Option<String> {
+    if obj_str(msg, "stopReason")? != "stop" {
+        return None;
+    }
+    let Value::Array(parts) = msg.get("content")? else {
+        return None;
+    };
+    let mut text = String::new();
+    for part in parts.iter() {
+        let Value::Object(block) = part else { return None };
+        match obj_str(block, "type")?.as_str() {
+            "text" => text.push_str(&obj_str(block, "text")?),
+            "toolCall" => return None,
+            _ => {}
+        }
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+
 fn child_dirs(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(root) else {
         return Vec::new();
@@ -578,6 +772,63 @@ mod tests {
             fs::create_dir_all(p).unwrap();
         }
         fs::write(path, content).unwrap();
+    }
+
+    const PI_STOP: &str = r#"{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"ok"}]}}
+"#;
+
+    #[test]
+    fn pi_paths_and_session_ownership() {
+        let dir = std::env::temp_dir().join(format!("huddle-pi-{}", random_hex(8)));
+        for (cwd, name) in [("/x/y", "--x-y--"), (r"C:\x\y", "--C--x-y--")] {
+            let agent = Some(dir.clone());
+            assert_eq!(
+                pi_session_dir(cwd, agent.clone(), None).unwrap(),
+                dir.join("sessions").join(name)
+            );
+            assert_eq!(pi_session_dir(cwd, agent, Some(dir.clone())).unwrap(), dir);
+        }
+        let cwd = pi_cwd(dir.to_str().unwrap());
+        let fixture = |id: &str| format!(
+            "{{\"type\":\"session\",\"id\":\"{id}\",\"cwd\":{}}}\n\
+             {{\"type\":\"message\",\"id\":\"u\",\"parentId\":null,\"message\":\
+             {{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"m-123\"}}]}}}}\n{PI_STOP}",
+            json::to_string(&cwd)
+        );
+        let find = |id: &str| pi_answer_in(&dir, &cwd, id, "m-123", 0.0);
+        must_write(&dir.join("t_one.jsonl"), &fixture("one"));
+        assert_eq!(find("").as_deref(), Some("ok"));
+        assert!(pi_answer_in(&dir, "other", "one", "m-123", 0.0).is_none());
+        assert!(pi_answer_in(&dir, &cwd, "", "m-456", 0.0).is_none());
+        assert!(pi_answer_in(&dir, &cwd, "", "m-123", now_unix_f64() + 60.0).is_none());
+        must_write(&dir.join("t_two.jsonl"), &fixture("different"));
+        assert!(find("two").is_none());
+        assert!(find("").is_none());
+        assert_eq!(find("one").as_deref(), Some("ok"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pi_only_complete_stop_on_marked_branch() {
+        let parse = |s: &str| pi_turn(s.as_bytes(), "u".into(), "m-123");
+        assert_eq!(parse(PI_STOP).as_deref(), Some("ok"));
+        assert!(parse(PI_STOP.trim_end()).is_none());
+        for reason in ["toolUse", "error", "aborted", "length"] {
+            assert!(parse(&PI_STOP.replace("stop\"", &format!("{reason}\""))).is_none());
+        }
+        for next in [
+            r#"{"type":"branch_summary","id":"b","parentId":"old"}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"user","content":"next"}}"#,
+            r#"{"type":"message","id":"b","parentId":"a","message":{"role":"assistant","stopReason":"error"}}"#,
+            r#"{"type":"message","id":"b","parentId":"u","message":{"role":"user","content":"m-123"}}"#,
+        ] {
+            assert!(parse(&format!("{PI_STOP}{next}\n")).is_none());
+        }
+        let label = r#"{"type":"label","id":"l","parentId":"a"}"#;
+        assert_eq!(parse(&format!("{PI_STOP}{label}\n")).as_deref(), Some("ok"));
+        let sibling = PI_STOP.replace("\"a\"", "\"b\"").replace("ok", "new");
+        assert_eq!(parse(&format!("{PI_STOP}{sibling}")).as_deref(), Some("new"));
+        assert_eq!(parse(&format!("{PI_STOP}{sibling}{label}\n")).as_deref(), Some("ok"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "pi"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 
@@ -164,9 +164,7 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
             };
             let ctx = format!("main.{kind}");
             if let Some(p) = mains.get_mut(kind) {
-                if let Some(args) = opt_str_array(pt, "args", path, &ctx)? {
-                    p.args = args;
-                }
+                p.args = profile_args(pt, kind, path, &ctx)?;
                 if let Some(after) = opt_str_array(pt, "after_start", path, &ctx)? {
                     p.after_start = after;
                 }
@@ -232,7 +230,7 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
                     path.display()
                 ));
             }
-            let args = opt_str_array(pt, "args", path, &ctx)?.unwrap_or_default();
+            let args = profile_args(pt, &kind, path, &ctx)?;
             let after_start = opt_str_array(pt, "after_start", path, &ctx)?.unwrap_or_default();
 
             profile_order.push(name.clone());
@@ -309,7 +307,44 @@ fn opt_str_array(
     }
 }
 
-/// Locates the executable for one of the five CLI kinds on PATH or known user install dirs.
+fn profile_args(obj: &Object, kind: &str, path: &Path, ctx: &str) -> Result<Vec<String>, String> {
+    let args = opt_str_array(obj, "args", path, ctx)?.unwrap_or_default();
+    if kind != "pi" {
+        return Ok(args);
+    }
+    // Huddle owns Pi's session ID and expects an interactive, file-backed session.
+    // A bare -- would turn the appended session ID and identity into a prompt.
+    for (i, arg) in args.iter().enumerate() {
+        let (flag, value) = arg
+            .split_once('=')
+            .map_or((arg.as_str(), None), |(k, v)| (k, Some(v)));
+        let conflict = match flag {
+            "--continue" | "-c" | "--resume" | "-r" | "--fork" | "--session" | "--session-id"
+            | "--session-dir" | "--agent-dir" | "--no-session" | "--print" | "-p" | "--export"
+            | "--list-models" | "--help" | "-h" | "--version" | "-v" | "--approve" | "-a"
+            | "--" => true,
+            "--mode" => value.or_else(|| args.get(i + 1).map(String::as_str)) != Some("text"),
+            // Pi would consume the injected --session-id as a missing option value.
+            "--provider" | "--model" | "--models" | "--api-key" | "--system-prompt"
+            | "--append-system-prompt" | "--name" | "-n" | "--tools" | "-t" | "--exclude-tools"
+            | "-xt" | "--thinking" | "--extension" | "-e" | "--skill" | "--prompt-template"
+            | "--theme" | "--tui-mode" => value.is_none() && i + 1 == args.len(),
+            "auth" | "config" | "mcp" | "install" | "uninstall" | "remove" | "update" | "list" => {
+                i == 0
+            }
+            _ => false,
+        };
+        if conflict {
+            return Err(parse_err(
+                path,
+                &format!("{ctx}.args: {flag} conflicts with huddle's interactive Pi launch"),
+            ));
+        }
+    }
+    Ok(args)
+}
+
+/// Locates a CLI executable on PATH or in known user install dirs.
 pub fn find_cli(kind: &str) -> Option<PathBuf> {
     if let Some(found) = look_path(kind) {
         return Some(found);
@@ -469,11 +504,44 @@ mod tests {
         let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
-            vec!["claude", "codex", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
+            vec!["claude", "codex", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm", "pi"]
         );
         assert_eq!(cfg.limits.max_children, 4);
         assert_eq!(cfg.limits.max_subagents, 10);
         assert_eq!(cfg.mains["grok"].args, vec!["--allow", "Bash(huddle *)"]);
         assert_eq!(cfg.profiles["agy-boost"].after_start, vec!["/boost"]);
+        for p in [&cfg.mains["pi"], &cfg.profiles["pi"]] {
+            assert_eq!(p.kind, "pi");
+            assert!(p.args.is_empty() && p.after_start.is_empty());
+        }
+    }
+
+    #[test]
+    fn pi_launch_conflicts_checked_for_mains_and_named_profiles_only() {
+        let dir = temp_dir("pi");
+        let path = dir.join("agents.json");
+        let main = r#"{"main":{"pi":{"args":ARGS}}}"#;
+        let named = r#"{"profiles":[{"name":"worker","kind":"pi","use":"test","args":ARGS}]}"#;
+        for flags in [
+            "-c", "--continue", "-r", "--resume", "--fork old", "--session=old",
+            "--session-id other", "--session-dir=/tmp", "--agent-dir elsewhere",
+            "--no-session", "-p", "--print", "--mode json", "--mode=rpc", "--",
+            "--approve", "-a", "--export file", "--list-models", "--help", "-v", "list",
+            "--offline --model", "--append-system-prompt", "--tui-mode",
+        ] {
+            let args = json::to_string(&flags.split_whitespace().collect::<Vec<_>>());
+            for (config, ctx) in [(main, "main.pi"), (named, r#"profile "worker""#)] {
+                fs::write(&path, config.replace("ARGS", &args)).unwrap();
+                let err = load_file(&path).unwrap_err();
+                assert!(err.contains(ctx) && err.contains(".args"), "{flags}: {err}");
+            }
+        }
+        fs::write(&path, r#"{
+            "main":{"pi":{"args":["--mode","text","--model","list"]}},
+            "profiles":[{"name":"pi","kind":"codex","use":"test","args":["-c","x=1"]}]
+        }"#).unwrap();
+        let cfg = load_file(&path).unwrap();
+        assert_eq!(cfg.profiles["pi"].args, ["-c", "x=1"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -33,6 +33,7 @@ fn herdr_integration_name(kind: &str) -> &'static str {
         "kimi" => "kimi",
         "grok" => "grok",
         "agy" => "antigravity-cli",
+        "pi" => "pi",
         _ => "",
     }
 }
@@ -1090,7 +1091,7 @@ pub fn plan_install(env: &Env) -> PlanResult {
             skill_will_update = true;
             res.push(
                 format!(
-                    "copy this skill folder ({}) to {}, the installed copy: Codex, Kimi and Grok read skills there",
+                    "copy this skill folder ({}) to {}, the installed copy: Codex, Kimi, Grok and Pi read skills there",
                     source.display(),
                     home.display()
                 ),
@@ -1392,7 +1393,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok or agy is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy or pi is installed; install a coding agent first."
         );
         return 1;
     }
@@ -2030,10 +2031,14 @@ mod tests {
                 skill_source: Some(src.clone()),
                 version: "2.1.0".into(),
                 isolate_apps: true,
-                test_clis: Some(vec!["claude", "codex", "agy"]),
+                test_clis: Some(vec!["claude", "codex", "agy", "pi"]),
                 test_hc: Some(Some(PathBuf::from("/fake/bin/hc"))),
                 test_herdr: Some(None),
             };
+
+            assert_eq!(herdr_integration_name("pi"), "pi");
+            // Pi discovers the shared skill alongside Codex. Only Claude and agy need copies.
+            assert_eq!(env.skill_copies().len(), 2);
 
             // Create fake desktop app markers and unrelated entries.
             if os == "windows" {

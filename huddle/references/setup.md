@@ -12,7 +12,7 @@ in.
 containing `SKILL.md`). Check which programs are available.
 
 ```powershell
-Get-Command herdr,hc,claude,codex,kimi,grok,agy -ErrorAction SilentlyContinue
+Get-Command herdr,hc,claude,codex,kimi,grok,agy,pi -ErrorAction SilentlyContinue
 ```
 
 **macOS or Linux**
@@ -21,7 +21,7 @@ Get-Command herdr,hc,claude,codex,kimi,grok,agy -ErrorAction SilentlyContinue
 uname -sm                     # Darwin arm64, or Linux x86_64/aarch64
 hc --version                  # herdr-app's terminal core, if herdr-app is installed
 herdr --version               # herdr, if installed (0.9.5 or newer)
-command -v claude codex kimi grok agy   # the coding agents installed
+command -v claude codex kimi grok agy pi   # the coding agents installed
 ```
 
 - **Platform**: huddle runs on Windows x64, macOS on Apple silicon and Linux (x64, arm64).
@@ -30,7 +30,7 @@ command -v claude codex kimi grok agy   # the coding agents installed
   them. If neither is installed, point your user to https://herdr.dev for
   herdr-app.
 - **Coding agents**: huddle works with Claude Code (`claude`), Codex
-  (`codex`), Kimi Code (`kimi`), Grok (`grok`) and Antigravity CLI (`agy`).
+  (`codex`), Kimi Code (`kimi`), Grok (`grok`), Antigravity CLI (`agy`) and Pi (`pi`).
   One is enough; each needs to be installed and logged in by your user.
 
 ## 2. Install
@@ -52,7 +52,7 @@ the list; when they agree, run it again with `--yes` (or let them run it in
 their terminal). Depending on what is installed it will:
 
 - make `~/.agents/skills/huddle` the installed copy of this skill (Codex, Kimi
-  and Grok read skills there), link it into `~/.claude/skills` for Claude
+  and Grok read skills there, as does Pi), link it into `~/.claude/skills` for Claude
   Code and copy it into `~/.gemini/config/skills` for agy;
 - add the installed executable directory to the Windows user Path, or link
   `huddle` into `~/.local/bin` on macOS and Linux;
@@ -116,6 +116,10 @@ user:
 - Agents already running elsewhere, or started before the install, are not
   connected: restart them inside herdr-app or herdr. That includes you, if
   you are running outside them now.
+
+- **Pi**: keep interactive mode, session persistence and OSC 7501 enabled.
+  If the user already has an `agents.json`, add a `pi` profile only with
+  their agreement. Run `huddle selftest pi` to verify a real turn.
 
 ## 4. Desktop apps (optional)
 
