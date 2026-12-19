@@ -1747,13 +1747,20 @@ impl Hub {
     }
 
     pub(crate) fn current_addr_for_target(&self, target_id: &str, fallback_addr: &str) -> String {
+        // A pane keeps its labels after its CLI exits, and a new agent can get
+        // the same name elsewhere. The live agent is the one meant; a pane
+        // whose CLI exited counts only while no live agent has the name.
         let terms = self.terms.read().unwrap();
+        let mut labelled = None;
         for rec in terms.values() {
             if rec.labels.get(LABEL_ID).map(String::as_str) == Some(target_id) {
-                return rec.address.clone();
+                if to_agent_record(rec).is_some() {
+                    return rec.address.clone();
+                }
+                labelled.get_or_insert_with(|| rec.address.clone());
             }
         }
-        fallback_addr.to_string()
+        labelled.unwrap_or_else(|| fallback_addr.to_string())
     }
 
     fn confirm_herdr_prompt_submitted(&self, addr: &str, base_seq: i64) {
