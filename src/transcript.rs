@@ -809,6 +809,40 @@ mod tests {
     }
 
     #[test]
+    fn pi_mcp_start_and_follow_up_use_distinct_user_markers() {
+        use crate::messages::{format_mcp_message, mcp_message_marker};
+        let dir = std::env::temp_dir().join(format!("huddle-pi-{}", random_hex(8)));
+        let cwd = pi_cwd(dir.to_str().unwrap());
+        let path = dir.join("t_main.jsonl");
+        let mut log = format!(
+            r#"{{"type":"session","id":"main","cwd":{}}}"#,
+            json::to_string(&cwd)
+        );
+        log.push('\n');
+        let mut parent = "null".to_string();
+        for (id, sid, text) in [("s-1234", "main", "first"), ("m-5678", "", "second")] {
+            let prompt = format_mcp_message(id, "test", "repeat");
+            log.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"u{id}\",\"parentId\":{parent},\
+                 \"message\":{{\"role\":\"user\",\"content\":{}}}}}\n",
+                json::to_string(&prompt)
+            ));
+            must_write(&path, &log);
+            let read = || pi_answer_in(&dir, &cwd, sid, &mcp_message_marker(id), 0.0);
+            assert!(read().is_none());
+            log.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":\"a{id}\",\"parentId\":\"u{id}\",\
+                 \"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\",\
+                 \"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n"
+            ));
+            must_write(&path, &log);
+            assert_eq!(read().as_deref(), Some(text));
+            parent = format!("\"a{id}\"");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn pi_only_complete_stop_on_marked_branch() {
         let parse = |s: &str| pi_turn(s.as_bytes(), "u".into(), "m-123");
         assert_eq!(parse(PI_STOP).as_deref(), Some("ok"));
