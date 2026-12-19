@@ -29,6 +29,7 @@ pub const OP_PEEK: &str = "peek";
 pub const OP_ANSWER: &str = "answer";
 pub const OP_START_MAIN: &str = "start_main";
 pub const OP_HERDR_EVENT: &str = "herdr_event";
+pub const OP_INBOX: &str = "inbox";
 
 pub const VIA_CLI: &str = "cli";
 pub const VIA_RELAY: &str = "relay";
@@ -340,6 +341,9 @@ pub struct Response {
     pub ok: bool,
     pub result: Option<Value>,
     pub error: Option<IpcError>,
+    /// A line for the caller to see after the command's own output, such as
+    /// messages that wait for it.
+    pub notice: String,
 }
 
 impl Response {
@@ -348,6 +352,7 @@ impl Response {
             ok: true,
             result: Some(val.to_value()),
             error: None,
+            notice: String::new(),
         }
     }
 
@@ -359,6 +364,7 @@ impl Response {
                 code: code.into(),
                 message: message.into(),
             }),
+            notice: String::new(),
         }
     }
 }
@@ -375,6 +381,9 @@ impl ToValue for Response {
             put_str(&mut eo, "code", &e.code);
             put_str(&mut eo, "message", &e.message);
             o.insert("error".into(), Value::Object(eo));
+        }
+        if !self.notice.is_empty() {
+            put_str(&mut o, "notice", &self.notice);
         }
         Value::Object(o)
     }
@@ -397,6 +406,7 @@ impl FromValue for Response {
             ok: get_bool(o, "ok"),
             result,
             error,
+            notice: get_str(o, "notice"),
         }
     }
 }
@@ -884,6 +894,29 @@ impl FromValue for TellResult {
         Self {
             to: get_str(o, "to"),
             replaced: get_bool(o, "replaced"),
+        }
+    }
+}
+
+/// What `huddle inbox` took from the caller's queue, as one text in the form
+/// it would have been typed in.
+pub struct InboxResult {
+    pub count: i64,
+    pub text: String,
+}
+impl ToValue for InboxResult {
+    fn to_value(&self) -> Value {
+        let mut o = Object::new();
+        put_i64(&mut o, "count", self.count);
+        put_str(&mut o, "text", &self.text);
+        Value::Object(o)
+    }
+}
+impl FromValue for InboxResult {
+    fn from_obj(o: &Object) -> Self {
+        Self {
+            count: get_i64(o, "count"),
+            text: get_str(o, "text"),
         }
     }
 }

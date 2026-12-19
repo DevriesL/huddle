@@ -21,10 +21,10 @@ mod version;
 use client::CallError;
 use ipc::{
     AgentRecord, AgentsResult, AnswerArgs, AnswerResult, AskArgs, AskResult, CloseResult,
-    EmptyResult, HerdrEventArgs, LsResult, MeArgs, NameArgs, PeekArgs, PeekResult, PeersArgs,
+    EmptyResult, HerdrEventArgs, InboxResult, LsResult, MeArgs, NameArgs, PeekArgs, PeekResult, PeersArgs,
     PeersResult, ProfilesResult, RenameArgs, ReplyArgs, ReplyResult, ResultArgs, ResultResponse, SendArgs,
     SpawnArgs, StartMainArgs, StartMainResult, StatusResult, SteerArgs, TellArgs, TellResult,
-    TurnOutcome, WaitArgs, OP_AGENTS, OP_ANSWER, OP_ASK, OP_CLOSE, OP_HERDR_EVENT, OP_LS, OP_ME,
+    TurnOutcome, WaitArgs, OP_AGENTS, OP_ANSWER, OP_ASK, OP_CLOSE, OP_HERDR_EVENT, OP_INBOX, OP_LS, OP_ME,
     OP_PEEK, OP_PEERS, OP_PROFILES, OP_RENAME, OP_REPLY, OP_RESULT, OP_SEND, OP_SPAWN, OP_START_MAIN,
     OP_STATUS, OP_STEER, OP_STOP, OP_TELL, OP_WAIT,
 };
@@ -115,6 +115,7 @@ fn main() {
         "tell" => run_tell(rest),
         "ask" => run_ask(rest),
         "reply" => run_reply(rest),
+        "inbox" => run_inbox(rest),
         "claude" | "codex" | "kimi" | "grok" | "agy" => run_start_main(cmd, rest),
         "_startup" => run_herdr_hook("startup"),
         "_detected" => run_herdr_hook("detected"),
@@ -132,26 +133,31 @@ fn main() {
         }
     };
 
-    if let Err(err) = res {
-        match err {
-            CliErr::Exit { code, msg } => {
-                if !msg.is_empty() {
-                    eprintln!("{msg}");
-                }
-                process::exit(code);
+    let code = match res {
+        Ok(()) => 0,
+        Err(CliErr::Exit { code, msg }) => {
+            if !msg.is_empty() {
+                eprintln!("{msg}");
             }
-            CliErr::Call(CallError::Cancelled) => {
-                process::exit(130);
-            }
-            CliErr::Call(CallError::Refused(msg)) => {
-                eprintln!("huddle: {msg}");
-                process::exit(1);
-            }
-            CliErr::Call(CallError::Other(msg)) | CliErr::Msg(msg) => {
-                eprintln!("huddle {cmd}: {msg}");
-                process::exit(1);
-            }
+            code
         }
+        Err(CliErr::Call(CallError::Cancelled)) => 130,
+        Err(CliErr::Call(CallError::Refused(msg))) => {
+            eprintln!("huddle: {msg}");
+            1
+        }
+        Err(CliErr::Call(CallError::Other(msg)) | CliErr::Msg(msg)) => {
+            eprintln!("huddle {cmd}: {msg}");
+            1
+        }
+    };
+    let notice = client::take_notice();
+    if !notice.is_empty() {
+        let _ = io::stdout().flush();
+        eprintln!("{notice}");
+    }
+    if code != 0 {
+        process::exit(code);
     }
 }
 
@@ -209,6 +215,7 @@ commands:
   ask <to> [text...] [--no-wait] [--timeout S] [--replace]
                                                   ask a main agent and wait for its reply
   reply <qid> [text...]                           answer a question addressed to you
+  inbox                                           read the messages waiting for you now
   profiles [--json]                               list installed subagent profiles
   spawn <profile> -n NAME [-d DESC] [-C DIR] [--no-wait] [--timeout S] [prompt...]
                                                   start a subagent and run turn 1
@@ -624,6 +631,23 @@ fn run_ask(args: &[String]) -> Result<(), CliErr> {
 
     eprintln!("[huddle] reply from {} to {}:", res.to, res.id);
     println!("{}", res.reply);
+    Ok(())
+}
+
+fn run_inbox(args: &[String]) -> Result<(), CliErr> {
+    if let Some(arg) = args.first() {
+        if arg == "-h" || arg == "--help" {
+            println!("usage: huddle inbox");
+            return Ok(());
+        }
+        return Err(unexpected_arg("inbox", arg));
+    }
+    let res: InboxResult = client::call::<(), InboxResult>(OP_INBOX, None)?;
+    if res.count == 0 {
+        println!("No messages wait for you.");
+    } else {
+        println!("{}", res.text);
+    }
     Ok(())
 }
 

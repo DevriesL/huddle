@@ -34,6 +34,14 @@ impl fmt::Display for CallError {
     }
 }
 
+/// The daemon's last line for this caller, kept until the command has printed
+/// its own output.
+static NOTICE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub fn take_notice() -> String {
+    std::mem::take(&mut *NOTICE.lock().unwrap())
+}
+
 pub fn call<A: ToValue, R: FromValue>(op: &str, args: Option<&A>) -> Result<R, CallError> {
     call_with_timeout(op, args, Some(IO_TIMEOUT), false)
 }
@@ -138,6 +146,9 @@ fn call_raw(
         }
     };
 
+    if !resp.notice.is_empty() {
+        *NOTICE.lock().unwrap() = resp.notice.clone();
+    }
     if !resp.ok {
         if let Some(err) = resp.error {
             if err.code == "refused" {

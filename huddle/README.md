@@ -113,7 +113,9 @@ install need a restart.
   herdr, as tabs named `name ← parent`). You can watch or type into them.
   When a main agent ends, its subagents end too.
 - **Messages never interrupt you.** A message for an agent waits until it is
-  free and you are not typing into it.
+  free and you are not typing into it. An agent busy for a long time hears
+  of what waits whenever it runs a huddle command, and can read it at once
+  with `huddle inbox`.
 - **No pile of stale messages.** Each agent keeps at most one message waiting
   for another and rewrites it when things change. News of a subagent works
   the same way, and what its parent has already seen is not sent again.
@@ -164,8 +166,8 @@ huddle mcp-url                 # the address for a desktop app
 huddle uninstall               # undo the install (--purge also removes profiles, charters and the token)
 ```
 
-Agents use `huddle me`, `ask`, `tell`, `reply`, `spawn`, `send`, `wait`,
-`result`, `steer`, `stop`, `close`, `ls`, `peek` and `answer`; see
+Agents use `huddle me`, `ask`, `tell`, `reply`, `inbox`, `spawn`, `send`,
+`wait`, `result`, `steer`, `stop`, `close`, `ls`, `peek` and `answer`; see
 [SKILL.md](SKILL.md).
 
 ## How it works

@@ -7,7 +7,8 @@ use crate::config;
 use crate::ipc::{
     get_bool, get_f64, get_opt_f64, get_opt_str, get_str, put_bool, put_f64, put_opt_f64,
     put_opt_str, put_str,
-    AgentRecord, AskArgs, AskResult, CloseResult, FromInfo, FromValue, HerdrEventArgs, LsResult,
+    AgentRecord, AskArgs, AskResult, CloseResult, FromInfo, FromValue, HerdrEventArgs, InboxResult,
+    LsResult,
     MeArgs, PeersResult, ProfilesResult, RenameArgs, ReplyArgs, ReplyResult, TellArgs, TellResult,
     Terminal,
     ToValue,
@@ -391,6 +392,13 @@ impl TargetQueue {
         self.items
             .iter()
             .position(|o| o.sender == sender && !self.sending.contains(&o.id))
+    }
+
+    /// Whether the agent may take `item` itself with `huddle inbox`: it is not
+    /// being typed in, and no request waits on the turn it starts.
+    fn takeable(&self, item: &DeliveryItem) -> bool {
+        !self.sending.contains(&item.id)
+            && item.op_id.as_deref().map_or(true, |o| o.trim().is_empty())
     }
 }
 
@@ -1338,6 +1346,63 @@ impl Hub {
         }
     }
 
+    /// The line every huddle command of an agent ends with while messages
+    /// wait for it, empty when none do.
+    pub fn inbox_notice(&self, from: &FromInfo) -> String {
+        let Some(caller) = self.resolve_caller(from) else {
+            return String::new();
+        };
+        let qs = self.q_mu.lock().unwrap();
+        let n = qs
+            .queues
+            .get(&caller.id)
+            .map_or(0, |tq| tq.items.iter().filter(|i| tq.takeable(i)).count());
+        match n {
+            0 => String::new(),
+            1 => "[huddle] 1 message waits for you until you are idle. Read it now: huddle inbox".to_string(),
+            n => format!("[huddle] {n} messages wait for you until you are idle. Read them now: huddle inbox"),
+        }
+    }
+
+    /// Takes the messages waiting for the caller off its queue and returns
+    /// them as they would have been typed in. They are not typed in later.
+    pub fn inbox(&self, from: &FromInfo) -> Result<InboxResult, HubError> {
+        self.sync_and_adopt().map_err(HubError::Internal)?;
+        let caller = self
+            .resolve_caller(from)
+            .ok_or_else(|| self.caller_error(from))?;
+        let taken: Vec<DeliveryItem> = {
+            let mut qs = self.q_mu.lock().unwrap();
+            let Some(tq) = qs.queues.get_mut(&caller.id) else {
+                return Ok(InboxResult { count: 0, text: String::new() });
+            };
+            let before = tq.items.clone();
+            let (taken, kept): (Vec<_>, Vec<_>) =
+                before.iter().cloned().partition(|i| tq.takeable(i));
+            if taken.is_empty() {
+                return Ok(InboxResult { count: 0, text: String::new() });
+            }
+            tq.items = kept.into();
+            tq.wake.notify();
+            if let Err(e) = self.persist_deliveries_locked(&qs) {
+                qs.queues.get_mut(&caller.id).unwrap().items = before;
+                return Err(HubError::Internal(e));
+            }
+            taken
+        };
+        let ids: Vec<&str> = taken.iter().map(|i| i.id.as_str()).collect();
+        (self.log)(&format!("taken id={} to={} by huddle inbox", ids.join(","), caller.id));
+        let now = now_unix_f64();
+        let texts: Vec<String> = taken
+            .iter()
+            .map(|i| with_wait(&i.text, if i.queued > 0.0 { now - i.queued } else { 0.0 }))
+            .collect();
+        Ok(InboxResult {
+            count: taken.len() as i64,
+            text: format_batch(texts, &random_hex(3)),
+        })
+    }
+
     /// Queues a message from the user (their terminal or a desktop app). It
     /// reaches the agent in a prompt of its own.
     pub fn enqueue_with_op(
@@ -1562,6 +1627,18 @@ impl Hub {
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return DeliveryOutcome::Interrupted;
+            }
+            // The agent took it with `huddle inbox`, or it was withdrawn or
+            // replaced: the worker goes on with whatever waits now.
+            let queued = self
+                .q_mu
+                .lock()
+                .unwrap()
+                .queues
+                .get(&item.target_id)
+                .is_some_and(|tq| tq.items.iter().any(|i| i.id == item.id));
+            if !queued {
+                return DeliveryOutcome::Sent(Vec::new());
             }
 
             let addr = self.current_addr_for_target(&item.target_id, &item.target_addr);

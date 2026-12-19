@@ -95,7 +95,8 @@ huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，�
   `名字 ← 父 agent` 的标签页）。你可以看它们在做什么，也可以直接在里面打字。主 agent
   结束时，它的子 agent 也会一起结束。
 - **消息不会打断你。** 发给某个 agent 的消息会等它空下来、并且你没在它的输入框里打字时
-  才送进去。
+  才送进去。agent 长时间忙着时，只要运行 huddle 命令就会得知有消息在等，可以用
+  `huddle inbox` 马上读到。
 - **不会积一堆过期消息。** 一个 agent 发给另一个 agent 的消息，同时最多只有一条在排队；
   情况变了，它就改写这一条。子 agent 的消息也一样，父 agent 已经看过的不会再送一遍。
   排着的消息会一起送到，忙完的 agent 一轮就能全部处理完。
@@ -139,8 +140,8 @@ huddle mcp-url                 # 给桌面应用用的地址
 huddle uninstall               # 撤销安装（--purge 会同时删掉 profile、职责和令牌）
 ```
 
-agent 用的是 `huddle me`、`ask`、`tell`、`reply`、`spawn`、`send`、`wait`、
-`result`、`steer`、`stop`、`close`、`ls`、`peek` 和 `answer`，详见 [SKILL.md](SKILL.md)。
+agent 用的是 `huddle me`、`ask`、`tell`、`reply`、`inbox`、`spawn`、`send`、
+`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek` 和 `answer`，详见 [SKILL.md](SKILL.md)。
 
 ## 工作原理
 

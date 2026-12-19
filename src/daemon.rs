@@ -6,7 +6,7 @@ use crate::ipc::{
     self, AgentsResult, AnswerArgs, AskArgs, EmptyResult, FromValue, HerdrEventArgs, MeArgs,
     NameArgs, PeekArgs, PeersArgs, RenameArgs, ReplyArgs, Request, Response, ResultArgs, SendArgs, SpawnArgs,
     StartMainArgs, StatusResult, SteerArgs, TellArgs, ToValue, WaitArgs, OP_AGENTS, OP_ANSWER,
-    OP_ASK, OP_CLOSE, OP_HERDR_EVENT, OP_LS, OP_ME, OP_PEEK, OP_RENAME, OP_PEERS, OP_PROFILES, OP_REPLY,
+    OP_ASK, OP_CLOSE, OP_HERDR_EVENT, OP_INBOX, OP_LS, OP_ME, OP_PEEK, OP_RENAME, OP_PEERS, OP_PROFILES, OP_REPLY,
     OP_RESULT, OP_SEND, OP_SPAWN, OP_START_MAIN, OP_STATUS, OP_STEER, OP_STOP, OP_TELL, OP_WAIT,
     VIA_CLI, VIA_RELAY,
 };
@@ -602,6 +602,17 @@ fn sweep_stale_relay_files(relay_dir: &Path, max_age: Duration) {
 // --- IPC Dispatch ---
 
 fn dispatch_ipc(req: Request, state: &IpcState, cancel: &AtomicBool) -> Response {
+    let remind = !matches!(req.op.as_str(), OP_HERDR_EVENT | OP_INBOX);
+    let from = req.from.clone();
+    let mut resp = dispatch_op(req, state, cancel);
+    // Whatever the command, an agent hears of the messages that wait for it.
+    if remind {
+        resp.notice = state.hub.inbox_notice(&from);
+    }
+    resp
+}
+
+fn dispatch_op(req: Request, state: &IpcState, cancel: &AtomicBool) -> Response {
     let via = req.via.as_deref().filter(|s| !s.is_empty()).unwrap_or(VIA_CLI);
     state.hub.learn_caller_session(&req.from);
 
@@ -804,6 +815,10 @@ fn dispatch_ipc(req: Request, state: &IpcState, cancel: &AtomicBool) -> Response
                 Err(e) => map_hub_error(e),
             }
         }
+        OP_INBOX => match state.hub.inbox(&req.from) {
+            Ok(res) => Response::ok(&res),
+            Err(e) => map_hub_error(e),
+        },
         OP_HERDR_EVENT => {
             let args: HerdrEventArgs = match decode_args(&req.args) {
                 Ok(a) => a,

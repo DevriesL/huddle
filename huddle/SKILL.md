@@ -110,6 +110,11 @@ first line names the marker line that starts each message; only those lines
 divide them. A message that waited a minute or more says how long. Messages
 through huddle's command layer always arrive on their own.
 
+While messages wait for you, every `huddle` command you run ends with a line
+saying so. `huddle inbox` prints them now, in that same form, and they are not
+typed in later. A `[huddle] message m-…` from a desktop app is not among
+them: it always arrives as a prompt.
+
 ## Subagents
 
 A subagent works like a native subagent: you give it a prompt, its final
