@@ -2249,16 +2249,6 @@ mod tests {
             qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
             home.join(".qoder-cn")
         );
-        // A stale ~/.qoder does not divert the China build away from ~/.qoder-cn.
-        fs::create_dir_all(home.join(".qoder")).unwrap();
-        assert_eq!(
-            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
-            home.join(".qoder-cn")
-        );
-        assert_eq!(
-            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
-            home.join(".qoder")
-        );
         let env = Env {
             home: home.clone(),
             os: "darwin".into(),
@@ -2278,6 +2268,16 @@ mod tests {
         };
         assert_eq!(env.qodercli_settings_path(), home.join(".qoder-cn/settings.json"));
         assert_eq!(env.qodercli_skill_path(), home.join(".qoder-cn/skills/huddle"));
+        // A stale ~/.qoder does not divert the China build away from ~/.qoder-cn.
+        fs::create_dir_all(home.join(".qoder")).unwrap();
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder")
+        );
         let _ = fs::remove_dir_all(&home);
     }
 
