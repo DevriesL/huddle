@@ -384,18 +384,33 @@ impl Env {
     }
 
     pub fn missing_herdr_integrations(&self, herdr_bin: &Path) -> Vec<&'static str> {
-        let (code, out) = run_quick_cmd(
-            Duration::from_secs(15),
-            Some(self),
-            herdr_bin,
-            &["integration", "status"],
-        );
         let mut current: Vec<String> = Vec::new();
-        if code == 0 {
-            for line in out.lines() {
-                if line.contains(": current") {
-                    if let Some((name, _)) = line.split_once(':') {
-                        current.push(name.trim().to_string());
+        // herdr reads QODER_CONFIG_DIR per invocation; the China build needs it
+        // to see ~/.qoder-cn, so query herdr once per distinct config dir.
+        let mut seen_dirs: Vec<PathBuf> = Vec::new();
+        for &kind in config::KINDS {
+            let extra = self.herdr_integration_env(kind);
+            let key = extra
+                .first()
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap_or_default();
+            if seen_dirs.contains(&key) {
+                continue;
+            }
+            seen_dirs.push(key);
+            let (code, out) = run_quick_cmd_env(
+                Duration::from_secs(15),
+                Some(self),
+                herdr_bin,
+                &["integration", "status"],
+                &extra,
+            );
+            if code == 0 {
+                for line in out.lines() {
+                    if line.contains(": current") {
+                        if let Some((name, _)) = line.split_once(':') {
+                            current.push(name.trim().to_string());
+                        }
                     }
                 }
             }
@@ -410,13 +425,27 @@ impl Env {
         missing
     }
 
+    /// Extra environment herdr needs to find a CLI's config directory.
+    fn herdr_integration_env(&self, kind: &str) -> Vec<(&'static str, String)> {
+        if kind != "qodercli" {
+            return Vec::new();
+        }
+        let dir = self.qodercli_config_dir();
+        if dir == self.home.join(".qoder") {
+            return Vec::new();
+        }
+        vec![("QODER_CONFIG_DIR", dir.to_string_lossy().into_owned())]
+    }
+
     pub fn install_herdr_integration(&self, herdr_bin: &Path, kind: &str) -> Option<String> {
         let name = herdr_integration_name(kind);
-        let (code, out) = run_quick_cmd(
+        let extra = self.herdr_integration_env(kind);
+        let (code, out) = run_quick_cmd_env(
             Duration::from_secs(20),
             Some(self),
             herdr_bin,
             &["integration", "install", name],
+            &extra,
         );
         if code == 0 {
             return None;
@@ -1912,12 +1941,25 @@ pub fn run_quick_cmd(
     bin: &Path,
     args: &[&str],
 ) -> (i32, String) {
+    run_quick_cmd_env(timeout, env_override, bin, args, &[])
+}
+
+pub fn run_quick_cmd_env(
+    timeout: Duration,
+    env_override: Option<&Env>,
+    bin: &Path,
+    args: &[&str],
+    extra_env: &[(&str, String)],
+) -> (i32, String) {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .current_dir(env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     if let Some(e) = env_override {
         cmd.env("HOME", &e.home);
         if !e.xdg_config_home.is_empty() {
@@ -2268,6 +2310,14 @@ mod tests {
         };
         assert_eq!(env.qodercli_settings_path(), home.join(".qoder-cn/settings.json"));
         assert_eq!(env.qodercli_skill_path(), home.join(".qoder-cn/skills/huddle"));
+        assert_eq!(
+            env.herdr_integration_env("qodercli"),
+            vec![(
+                "QODER_CONFIG_DIR",
+                home.join(".qoder-cn").to_string_lossy().into_owned()
+            )]
+        );
+        assert!(env.herdr_integration_env("claude").is_empty());
         // A stale ~/.qoder does not divert the China build away from ~/.qoder-cn.
         fs::create_dir_all(home.join(".qoder")).unwrap();
         assert_eq!(
