@@ -124,9 +124,9 @@ impl Env {
         self.home.join(".claude").join("skills").join("huddle")
     }
 
-    /// Qoder CLI's config root: `~/.qoder-cn` for the China build (`qoderclicn`),
-    /// `~/.qoder` for the international build (`qodercli`). An existing directory
-    /// wins; otherwise the resolved executable's name decides.
+    /// Qoder CLI's config root: `~/.qoder-cn` for `qoderclicn`/`qodercn`, and
+    /// `~/.qoder` for `qoder`/`qodercli`. The China executable always selects
+    /// `~/.qoder-cn`; otherwise an existing directory wins, then `~/.qoder`.
     pub fn qodercli_config_dir(&self) -> PathBuf {
         qodercli_config_dir_in(&self.home, self.find_cli("qodercli").as_deref())
     }
@@ -384,7 +384,7 @@ impl Env {
     }
 
     pub fn missing_herdr_integrations(&self, herdr_bin: &Path) -> Vec<&'static str> {
-        let mut current: Vec<String> = Vec::new();
+        let mut current_by_key: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
         // herdr reads QODER_CONFIG_DIR per invocation; the China build needs it
         // to see ~/.qoder-cn, so query herdr once per distinct config dir.
         let mut seen_dirs: Vec<PathBuf> = Vec::new();
@@ -397,7 +397,7 @@ impl Env {
             if seen_dirs.contains(&key) {
                 continue;
             }
-            seen_dirs.push(key);
+            seen_dirs.push(key.clone());
             let (code, out) = run_quick_cmd_env(
                 Duration::from_secs(15),
                 Some(self),
@@ -406,6 +406,7 @@ impl Env {
                 &extra,
             );
             if code == 0 {
+                let mut current = Vec::new();
                 for line in out.lines() {
                     if line.contains(": current") {
                         if let Some((name, _)) = line.split_once(':') {
@@ -413,11 +414,20 @@ impl Env {
                         }
                     }
                 }
+                current_by_key.insert(key, current);
+            } else {
+                current_by_key.insert(key, Vec::new());
             }
         }
         let mut missing = Vec::new();
         for &kind in config::KINDS {
             let name = herdr_integration_name(kind);
+            let extra = self.herdr_integration_env(kind);
+            let key = extra
+                .first()
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap_or_default();
+            let current = current_by_key.get(&key).map(Vec::as_slice).unwrap_or(&[]);
             if self.cli_installed(kind) && !current.iter().any(|c| c == name) {
                 missing.push(kind);
             }
@@ -612,11 +622,12 @@ fn qodercli_config_dir_in(home: &Path, cli: Option<&Path>) -> PathBuf {
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with("qoderclicn") || n.starts_with("qodercn"))
     });
-    // The China build always uses ~/.qoder-cn, even before that directory exists.
+    // The China executable always uses ~/.qoder-cn, even before that directory exists.
     if cn_bin {
         return cn;
     }
-    // Otherwise prefer an existing international dir, then an existing China dir.
+    // For qoder/qodercli, prefer an existing ~/.qoder, then an existing ~/.qoder-cn,
+    // and default to ~/.qoder when neither directory exists.
     if intl.is_dir() || !cn.is_dir() {
         intl
     } else {
@@ -1234,7 +1245,7 @@ pub fn plan_install(env: &Env) -> PlanResult {
     }
     if !qodercli_found {
         res.not_applicable
-            .push("Qoder CLI skill link & allow rule: qodercli is not installed".into());
+            .push("Qoder CLI skill link & allow rule: qoder/qodercli/qoderclicn is not installed".into());
     }
 
     // 3. PATH binary link (~/.local/bin/huddle -> installed binary)
@@ -1485,7 +1496,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok, agy or qodercli (or qoderclicn) is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy or Qoder CLI (qoder, qodercli or qoderclicn) is installed; install a coding agent first."
         );
         return 1;
     }
@@ -2284,6 +2295,14 @@ mod tests {
             qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
             home.join(".qoder-cn")
         );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoder"))),
+            home.join(".qoder")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercn"))),
+            home.join(".qoder-cn")
+        );
         assert_eq!(qodercli_config_dir_in(&home, None), home.join(".qoder"));
         // The China build's directory wins once it exists.
         fs::create_dir_all(home.join(".qoder-cn")).unwrap();
@@ -2329,6 +2348,50 @@ mod tests {
             home.join(".qoder")
         );
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn herdr_integrations_keep_qoder_config_dirs_isolated() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("herdr-qoder-isolation");
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".qoder-cn")).unwrap();
+        let herdr = root.join("herdr");
+        fs::write(
+            &herdr,
+            "#!/bin/sh\nif [ \"${QODER_CONFIG_DIR-}\" = \"$HOME/.qoder-cn\" ]; then\n  echo 'qodercli: missing'\nelse\n  echo 'qodercli: current'\nfi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = Env {
+            home: home.clone(),
+            os: "darwin".into(),
+            arch: "arm64".into(),
+            xdg_config_home: home.join(".config").to_string_lossy().into_owned(),
+            config_dir: home.join(".config").join("huddle"),
+            runtime_dir: home.join("run"),
+            mcp_port: 47699,
+            path_env: String::new(),
+            service_mode: "none".into(),
+            skill_source: None,
+            version: "2.1.0".into(),
+            isolate_apps: true,
+            test_clis: Some(vec!["qodercli"]),
+            test_hc: Some(None),
+            test_herdr: Some(None),
+        };
+
+        assert_eq!(
+            env.missing_herdr_integrations(&herdr),
+            vec!["qodercli"]
+        );
+
+        fs::write(&herdr, "#!/bin/sh\necho 'qodercli: current'\n").unwrap();
+        assert!(env.missing_herdr_integrations(&herdr).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

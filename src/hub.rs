@@ -2833,6 +2833,11 @@ mod tests {
         }
         r.foreground_argv = vec!["/opt/homebrew/bin/codex".into()];
         assert_eq!(detect_kind(&r), "codex");
+        r.status_app = " QODER ".into();
+        r.foreground_argv.clear();
+        assert_eq!(detect_kind(&r), "qodercli");
+        r.reported = false;
+        assert_eq!(detect_kind(&r), "");
         r.state = "finished".into();
         assert_eq!(detect_kind(&r), "");
     }

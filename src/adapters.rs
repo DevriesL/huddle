@@ -106,16 +106,9 @@ pub fn startup_gate(
             }
         }
         "qodercli" => {
-            // Qoder CLI asks "Do you trust the files in this folder?" with
-            // "Trust folder" first (selected by default), so Enter alone trusts it.
-            if trusted
-                && (screen.contains("Do you trust the files in this folder?")
-                    || screen.contains("Trust folder"))
-            {
+            // Qoder CLI selects "Trust folder" by default.
+            if trusted && screen.contains("Do you trust the files in this folder?") {
                 return Some(("trust", &[&["enter"]]));
-            }
-            if trusted && screen.contains("Yes, I trust this folder") {
-                return Some(("trust", &[&["down"], &["enter"]]));
             }
         }
         "codex" => {
@@ -523,6 +516,14 @@ mod tests {
         assert_eq!(gate, "trust");
         assert_eq!(keys, &[&["enter"][..]]);
         assert!(startup_gate("qodercli", screen, false).is_none());
+        for screen in [
+            "Trust folder",
+            "❯ Trust folder\n  Don't trust and exit",
+            "Yes, I trust this folder",
+            "Do you trust the files in this folder",
+        ] {
+            assert!(startup_gate("qodercli", screen, true).is_none(), "{screen:?}");
+        }
     }
 
     #[test]

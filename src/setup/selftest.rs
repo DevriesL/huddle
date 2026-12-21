@@ -80,7 +80,7 @@ fn plan_selftest<F: Fn(&str) -> bool>(
         if wanted.is_empty() {
             return Err((
                 1,
-                "huddle selftest: none of claude, codex, kimi, grok, agy or qodercli is installed".into(),
+                "huddle selftest: none of claude, codex, kimi, grok, agy or Qoder CLI (qoder, qodercli or qoderclicn) is installed".into(),
             ));
         }
     } else {

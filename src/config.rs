@@ -309,9 +309,9 @@ fn opt_str_array(
     }
 }
 
-/// Executable names a kind may be installed under. Qoder CLI ships an
-/// international build (`qodercli`) and a China build (`qoderclicn`), plus
-/// short aliases (`qodercn`, `qoder`) used by herdr.
+/// Executable names a kind may be installed under. The international Qoder CLI
+/// is currently documented as `qoder` and also ships as `qodercli`; the China
+/// build is `qoderclicn`, with `qodercn` and `qoder` accepted as aliases.
 pub fn cli_bin_names(kind: &str) -> &'static [&'static str] {
     if kind == "qodercli" {
         &["qodercli", "qoderclicn", "qodercn", "qoder"]
@@ -416,6 +416,9 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::util::random_hex;
+    use std::sync::Mutex;
+
+    static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("huddle-cfg-{tag}-{}", random_hex(4)));
@@ -509,5 +512,36 @@ mod tests {
         assert!(cfg.mains["qodercli"].args.is_empty());
         assert_eq!(cfg.profiles["qodercli"].args, vec!["--permission-mode", "auto"]);
         assert_eq!(cfg.profiles["agy-boost"].after_start, vec!["/boost"]);
+    }
+
+    #[test]
+    fn qoder_cli_aliases_and_path_resolution() {
+        assert_eq!(
+            cli_bin_names("qodercli"),
+            &["qodercli", "qoderclicn", "qodercn", "qoder"]
+        );
+
+        let _guard = PATH_LOCK.lock().unwrap();
+        let dir = temp_dir("qoder-path");
+        #[cfg(windows)]
+        let bin = dir.join("qoder.exe");
+        #[cfg(not(windows))]
+        let bin = dir.join("qoder");
+        fs::write(&bin, b"fake qoder").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let old_path = env::var_os("PATH");
+        env::set_var("PATH", &dir);
+        let found = find_cli("qodercli");
+        match old_path {
+            Some(path) => env::set_var("PATH", path),
+            None => env::remove_var("PATH"),
+        }
+        assert_eq!(found.as_deref(), Some(bin.as_path()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

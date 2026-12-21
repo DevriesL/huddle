@@ -12,7 +12,7 @@ in.
 containing `SKILL.md`). Check which programs are available.
 
 ```powershell
-Get-Command herdr,hc,claude,codex,kimi,grok,agy,qodercli,qoderclicn -ErrorAction SilentlyContinue
+Get-Command herdr,hc,claude,codex,kimi,grok,agy,qoder,qodercli,qoderclicn -ErrorAction SilentlyContinue
 ```
 
 **macOS or Linux**
@@ -21,7 +21,7 @@ Get-Command herdr,hc,claude,codex,kimi,grok,agy,qodercli,qoderclicn -ErrorAction
 uname -sm                     # Darwin arm64, or Linux x86_64/aarch64
 hc --version                  # herdr-app's terminal core, if herdr-app is installed
 herdr --version               # herdr, if installed (0.9.5 or newer)
-command -v claude codex kimi grok agy qodercli qoderclicn   # the coding agents installed
+command -v claude codex kimi grok agy qoder qodercli qoderclicn   # the coding agents installed
 ```
 
 - **Platform**: huddle runs on Windows x64, macOS on Apple silicon and Linux (x64, arm64).
@@ -30,8 +30,8 @@ command -v claude codex kimi grok agy qodercli qoderclicn   # the coding agents 
   them. If neither is installed, point your user to https://herdr.dev for
   herdr-app.
 - **Coding agents**: huddle works with Claude Code (`claude`), Codex
-  (`codex`), Kimi Code (`kimi`), Grok (`grok`), Antigravity CLI (`agy`)
-  and Qoder CLI (`qodercli`, or `qoderclicn` for the China build).
+  (`codex`), Kimi Code (`kimi`), Grok (`grok`), Antigravity CLI (`agy`) and
+  Qoder CLI (`qoder`, `qodercli`, or `qoderclicn` for the China build).
   One is enough; each needs to be installed and logged in by your user.
 
 ## 2. Install
@@ -53,10 +53,9 @@ the list; when they agree, run it again with `--yes` (or let them run it in
 their terminal). Depending on what is installed it will:
 
 - make `~/.agents/skills/huddle` the installed copy of this skill (Codex, Kimi
-  and Grok read skills there), link it at `~/.claude/skills/huddle` for Claude
-  Code and `~/.qoder/skills/huddle` (or `~/.qoder-cn/skills/huddle` for `qoderclicn`)
-  for Qoder CLI, and copy it into
-  `~/.gemini/config/skills` for agy.
+  and Grok read skills there), link it into `~/.claude/skills` for Claude
+  Code, link it into `~/.qoder/skills` (or `~/.qoder-cn/skills` for `qoderclicn`)
+  for Qoder CLI and copy it into `~/.gemini/config/skills` for agy;
 - add the installed executable directory to the Windows user Path, or link
   `huddle` into `~/.local/bin` on macOS and Linux;
 - start huddle's background service and register it to start at login
@@ -67,15 +66,14 @@ their terminal). Depending on what is installed it will:
   otherwise runs sessions in one shared background process whose commands
   cannot tell which terminal they belong to. A Codex window attached to that
   server loses its session when it stops; `codex resume` reopens it;
-- allow `Bash(huddle:*)` in `~/.claude/settings.json` (Claude Code and Grok)
-  and in `permissions.allow` in `~/.qoder/settings.json` (Qoder CLI; `~/.qoder-cn/settings.json`
-  for `qoderclicn`).
-  Allow `command(huddle)` in agy's settings, so agents can run huddle
-  without a prompt each time. Settings files are backed up first
-  (`*.bak-huddle`);
-- install herdr's integration for each installed CLI and link huddle as a
-  plugin if herdr is installed. For Qoder CLI the command is
-  `herdr integration install qodercli`.
+- allow `Bash(huddle:*)` in `~/.claude/settings.json` (Claude Code; Grok reads
+  it too), and in `permissions.allow` in `~/.qoder/settings.json` (Qoder CLI;
+  `~/.qoder-cn/settings.json` for `qoderclicn`), and `command(huddle)` in
+  agy's settings, so agents can run huddle without a prompt each time. Settings
+  files are backed up first (`*.bak-huddle`);
+- with herdr installed: install herdr's integration for each installed CLI
+  (for Qoder CLI, `herdr integration install qodercli`) and link huddle as a
+  herdr plugin;
 - with ChatGPT desktop installed: add huddle to `~/.codex/config.toml` as an
   MCP server (ChatGPT desktop reads its MCP servers there); with Claude
   desktop installed: add `huddle mcp` to its MCP servers.
