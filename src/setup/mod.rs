@@ -33,6 +33,7 @@ fn herdr_integration_name(kind: &str) -> &'static str {
         "kimi" => "kimi",
         "grok" => "grok",
         "agy" => "antigravity-cli",
+        "qodercli" => "qodercli",
         _ => "",
     }
 }
@@ -123,6 +124,17 @@ impl Env {
         self.home.join(".claude").join("skills").join("huddle")
     }
 
+    /// Qoder CLI's config root: `~/.qoder-cn` for `qoderclicn`/`qodercn`, and
+    /// `~/.qoder` for `qoder`/`qodercli`. The China executable always selects
+    /// `~/.qoder-cn`; otherwise an existing directory wins, then `~/.qoder`.
+    pub fn qodercli_config_dir(&self) -> PathBuf {
+        qodercli_config_dir_in(&self.home, self.find_cli("qodercli").as_deref())
+    }
+
+    pub fn qodercli_skill_path(&self) -> PathBuf {
+        self.qodercli_config_dir().join("skills").join("huddle")
+    }
+
     pub fn agy_skill_path(&self) -> PathBuf {
         self.home
             .join(".gemini")
@@ -133,6 +145,10 @@ impl Env {
 
     pub fn claude_settings_path(&self) -> PathBuf {
         self.home.join(".claude").join("settings.json")
+    }
+
+    pub fn qodercli_settings_path(&self) -> PathBuf {
+        self.qodercli_config_dir().join("settings.json")
     }
 
     pub fn agy_settings_path(&self) -> PathBuf {
@@ -368,25 +384,50 @@ impl Env {
     }
 
     pub fn missing_herdr_integrations(&self, herdr_bin: &Path) -> Vec<&'static str> {
-        let (code, out) = run_quick_cmd(
-            Duration::from_secs(15),
-            Some(self),
-            herdr_bin,
-            &["integration", "status"],
-        );
-        let mut current: Vec<String> = Vec::new();
-        if code == 0 {
-            for line in out.lines() {
-                if line.contains(": current") {
-                    if let Some((name, _)) = line.split_once(':') {
-                        current.push(name.trim().to_string());
+        let mut current_by_key: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+        // herdr reads QODER_CONFIG_DIR per invocation; the China build needs it
+        // to see ~/.qoder-cn, so query herdr once per distinct config dir.
+        let mut seen_dirs: Vec<PathBuf> = Vec::new();
+        for &kind in config::KINDS {
+            let extra = self.herdr_integration_env(kind);
+            let key = extra
+                .first()
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap_or_default();
+            if seen_dirs.contains(&key) {
+                continue;
+            }
+            seen_dirs.push(key.clone());
+            let (code, out) = run_quick_cmd_env(
+                Duration::from_secs(15),
+                Some(self),
+                herdr_bin,
+                &["integration", "status"],
+                &extra,
+            );
+            if code == 0 {
+                let mut current = Vec::new();
+                for line in out.lines() {
+                    if line.contains(": current") {
+                        if let Some((name, _)) = line.split_once(':') {
+                            current.push(name.trim().to_string());
+                        }
                     }
                 }
+                current_by_key.insert(key, current);
+            } else {
+                current_by_key.insert(key, Vec::new());
             }
         }
         let mut missing = Vec::new();
         for &kind in config::KINDS {
             let name = herdr_integration_name(kind);
+            let extra = self.herdr_integration_env(kind);
+            let key = extra
+                .first()
+                .map(|(_, v)| PathBuf::from(v))
+                .unwrap_or_default();
+            let current = current_by_key.get(&key).map(Vec::as_slice).unwrap_or(&[]);
             if self.cli_installed(kind) && !current.iter().any(|c| c == name) {
                 missing.push(kind);
             }
@@ -394,13 +435,27 @@ impl Env {
         missing
     }
 
+    /// Extra environment herdr needs to find a CLI's config directory.
+    fn herdr_integration_env(&self, kind: &str) -> Vec<(&'static str, String)> {
+        if kind != "qodercli" {
+            return Vec::new();
+        }
+        let dir = self.qodercli_config_dir();
+        if dir == self.home.join(".qoder") {
+            return Vec::new();
+        }
+        vec![("QODER_CONFIG_DIR", dir.to_string_lossy().into_owned())]
+    }
+
     pub fn install_herdr_integration(&self, herdr_bin: &Path, kind: &str) -> Option<String> {
         let name = herdr_integration_name(kind);
-        let (code, out) = run_quick_cmd(
+        let extra = self.herdr_integration_env(kind);
+        let (code, out) = run_quick_cmd_env(
             Duration::from_secs(20),
             Some(self),
             herdr_bin,
             &["integration", "install", name],
+            &extra,
         );
         if code == 0 {
             return None;
@@ -522,12 +577,15 @@ impl Env {
                 cli: "agy",
             });
         }
+        let qodercli = self.qodercli_skill_path();
+        if self.cli_installed("qodercli") || qodercli.parent().is_some_and(|p| p.is_dir()) {
+            out.push(SkillTarget {
+                path: qodercli,
+                is_link: true,
+                cli: "Qoder CLI",
+            });
+        }
         out
-    }
-
-    pub fn claude_copy_owned_elsewhere(&self) -> bool {
-        let p = self.claude_skill_path();
-        p.is_dir() && !is_symlink(&p)
     }
 
     pub fn other_newer_copy(&self, source: &Path) -> Option<PathBuf> {
@@ -556,10 +614,35 @@ impl Env {
     }
 }
 
+fn qodercli_config_dir_in(home: &Path, cli: Option<&Path>) -> PathBuf {
+    let cn = home.join(".qoder-cn");
+    let intl = home.join(".qoder");
+    let cn_bin = cli.is_some_and(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("qoderclicn") || n.starts_with("qodercn"))
+    });
+    // The China executable always uses ~/.qoder-cn, even before that directory exists.
+    if cn_bin {
+        return cn;
+    }
+    // For qoder/qodercli, prefer an existing ~/.qoder, then an existing ~/.qoder-cn,
+    // and default to ~/.qoder when neither directory exists.
+    if intl.is_dir() || !cn.is_dir() {
+        intl
+    } else {
+        cn
+    }
+}
+
 pub struct SkillTarget {
     pub path: PathBuf,
     pub is_link: bool,
     pub cli: &'static str,
+}
+
+fn skill_copy_owned_elsewhere(path: &Path) -> bool {
+    path.is_dir() && !is_symlink(path)
 }
 
 pub enum StepAction {
@@ -1100,13 +1183,16 @@ pub fn plan_install(env: &Env) -> PlanResult {
     }
 
     // 2. Per-CLI skill copies or links
-    let (mut claude_found, mut agy_found) = (false, false);
+    let (mut claude_found, mut agy_found, mut qodercli_found) = (false, false, false);
     for sc in env.skill_copies() {
         if sc.cli == "Claude Code" {
             claude_found = true;
         }
         if sc.cli == "agy" {
             agy_found = true;
+        }
+        if sc.cli == "Qoder CLI" {
+            qodercli_found = true;
         }
         if same_place(&sc.path, &home)
             || env
@@ -1117,9 +1203,10 @@ pub fn plan_install(env: &Env) -> PlanResult {
             continue;
         }
         if sc.is_link {
-            if env.claude_copy_owned_elsewhere() {
+            if skill_copy_owned_elsewhere(&sc.path) {
                 res.not_applicable.push(format!(
-                    "Claude Code skill ({}): owned by another skill installer, leaving untouched",
+                    "{} skill ({}): owned by another skill installer, leaving untouched",
+                    sc.cli,
                     sc.path.display()
                 ));
                 continue;
@@ -1155,6 +1242,10 @@ pub fn plan_install(env: &Env) -> PlanResult {
     if !agy_found {
         res.not_applicable
             .push("agy skill copy & allow rule: agy is not installed".into());
+    }
+    if !qodercli_found {
+        res.not_applicable
+            .push("Qoder CLI skill link & allow rule: qoder/qodercli/qoderclicn is not installed".into());
     }
 
     // 3. PATH binary link (~/.local/bin/huddle -> installed binary)
@@ -1259,6 +1350,19 @@ pub fn plan_install(env: &Env) -> PlanResult {
         res.push(
             format!(
                 "allow {CLAUDE_RULE} in {} (a backup is written first), so Claude Code in auto mode may run huddle; Grok reads this rule too",
+                p.display()
+            ),
+            StepAction::AddRule {
+                path: p,
+                rule: CLAUDE_RULE,
+            },
+        );
+    }
+    if env.cli_installed("qodercli") && !rule_present(&env.qodercli_settings_path(), CLAUDE_RULE) {
+        let p = env.qodercli_settings_path();
+        res.push(
+            format!(
+                "allow {CLAUDE_RULE} in {} (a backup is written first), so Qoder CLI may run huddle without asking each time",
                 p.display()
             ),
             StepAction::AddRule {
@@ -1392,7 +1496,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok or agy is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy or Qoder CLI (qoder, qodercli or qoderclicn) is installed; install a coding agent first."
         );
         return 1;
     }
@@ -1558,12 +1662,13 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
     }
 
     // 6. Per-CLI skill links/copies
-    let claude_skill = env.claude_skill_path();
-    if is_symlink(&claude_skill) {
-        res.push(
-            format!("remove the link {}", claude_skill.display()),
-            StepAction::RemoveFile(claude_skill),
-        );
+    for skill in [env.claude_skill_path(), env.qodercli_skill_path()] {
+        if is_symlink(&skill) {
+            res.push(
+                format!("remove the link {}", skill.display()),
+                StepAction::RemoveFile(skill),
+            );
+        }
     }
     let agy_skill = env.agy_skill_path();
     if agy_skill.is_dir() && !is_symlink(&agy_skill) {
@@ -1574,15 +1679,16 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
     }
 
     // 7. Permission allow rules
-    if rule_present(&env.claude_settings_path(), CLAUDE_RULE) {
-        let p = env.claude_settings_path();
-        res.push(
-            format!("remove {CLAUDE_RULE} from {}", p.display()),
-            StepAction::RemoveRule {
-                path: p,
-                rule: CLAUDE_RULE,
-            },
-        );
+    for p in [env.claude_settings_path(), env.qodercli_settings_path()] {
+        if rule_present(&p, CLAUDE_RULE) {
+            res.push(
+                format!("remove {CLAUDE_RULE} from {}", p.display()),
+                StepAction::RemoveRule {
+                    path: p,
+                    rule: CLAUDE_RULE,
+                },
+            );
+        }
     }
     if rule_present(&env.agy_settings_path(), AGY_RULE) {
         let p = env.agy_settings_path();
@@ -1651,12 +1757,14 @@ pub fn run_uninstall(
     let code = run_steps(env, plan.steps, stdout, stderr);
 
     let _ = writeln!(stdout, "\nLeft in place:");
-    if env.claude_copy_owned_elsewhere() {
-        let _ = writeln!(
-            stdout,
-            "  - {}: your skill installer put it there; remove it the same way.",
-            env.claude_skill_path().display()
-        );
+    for skill in [env.claude_skill_path(), env.qodercli_skill_path()] {
+        if skill_copy_owned_elsewhere(&skill) {
+            let _ = writeln!(
+                stdout,
+                "  - {}: your skill installer put it there; remove it the same way.",
+                skill.display()
+            );
+        }
     }
     if !purge && env.config_dir.is_dir() {
         let _ = writeln!(
@@ -1844,12 +1952,25 @@ pub fn run_quick_cmd(
     bin: &Path,
     args: &[&str],
 ) -> (i32, String) {
+    run_quick_cmd_env(timeout, env_override, bin, args, &[])
+}
+
+pub fn run_quick_cmd_env(
+    timeout: Duration,
+    env_override: Option<&Env>,
+    bin: &Path,
+    args: &[&str],
+    extra_env: &[(&str, String)],
+) -> (i32, String) {
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .current_dir(env::temp_dir())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     if let Some(e) = env_override {
         cmd.env("HOME", &e.home);
         if !e.xdg_config_home.is_empty() {
@@ -2030,7 +2151,7 @@ mod tests {
                 skill_source: Some(src.clone()),
                 version: "2.1.0".into(),
                 isolate_apps: true,
-                test_clis: Some(vec!["claude", "codex", "agy"]),
+                test_clis: Some(vec!["claude", "codex", "agy", "qodercli"]),
                 test_hc: Some(Some(PathBuf::from("/fake/bin/hc"))),
                 test_herdr: Some(None),
             };
@@ -2074,6 +2195,9 @@ mod tests {
             assert!(env.target_binary().is_file());
             assert!(env.config_dir.join("agents.json").is_file());
             assert!(rule_present(&env.claude_settings_path(), CLAUDE_RULE));
+            assert!(rule_present(&env.qodercli_settings_path(), CLAUDE_RULE));
+            assert!(is_symlink(&env.qodercli_skill_path()));
+            assert!(same_place(&env.qodercli_skill_path(), &env.skill_home()));
             assert!(rule_present(&env.agy_settings_path(), AGY_RULE));
             assert!(!env.codex_daemon_on());
             let (want_url, has_tok) = env.desired_mcp_url(true).unwrap();
@@ -2097,6 +2221,9 @@ mod tests {
             assert!(!env.agy_skill_path().exists());
             assert!(!is_symlink(&env.local_bin_link()));
             assert!(!rule_present(&env.claude_settings_path(), CLAUDE_RULE));
+            assert!(!rule_present(&env.qodercli_settings_path(), CLAUDE_RULE));
+            assert!(!is_symlink(&env.qodercli_skill_path()));
+            assert!(!env.qodercli_skill_path().exists());
             assert!(codex_mcp_url(&env.codex_config_path()).is_empty());
             let codex_after = fs::read_to_string(env.codex_config_path()).unwrap();
             assert_eq!(
@@ -2115,9 +2242,13 @@ mod tests {
             let new_src = make_fake_skill(os, arch, "2.1.0");
             env.skill_source = Some(new_src.clone());
 
+            // A separately installed Claude skill must not suppress Qoder's link.
+            fs::create_dir_all(env.claude_skill_path()).unwrap();
             out.clear();
             let code = run_install(&env, true, false, &mut Cursor::new(""), &mut out, &mut err);
             assert_eq!(code, 0);
+            assert!(!is_symlink(&env.claude_skill_path()));
+            assert!(is_symlink(&env.qodercli_skill_path()));
             let up_text = String::from_utf8_lossy(&out);
             assert!(up_text.contains("update huddle 2.0.0 to 2.1.0"));
             assert_eq!(fs::read(env.target_binary()).unwrap(), b"fake-binary-2.1.0");
@@ -2128,6 +2259,11 @@ mod tests {
             let mut doc_out = Vec::new();
             let _ = doctor::run_doctor(&env, &mut doc_out);
             let doc_text = String::from_utf8_lossy(&doc_out);
+            assert!(doc_text.contains(&format!(
+                "permission rule {CLAUDE_RULE} ({})",
+                env.qodercli_settings_path().display()
+            )));
+            assert!(!doc_text.contains("tested with )"));
             assert!(
                 doc_text.contains("agents.toml is from an earlier huddle and is no longer read"),
                 "doctor output:\n{doc_text}"
@@ -2145,6 +2281,117 @@ mod tests {
             let _ = fs::remove_dir_all(&old);
             let _ = fs::remove_dir_all(&new_src);
         }
+    }
+
+    #[test]
+    fn qodercli_cn_config_dir() {
+        let home = temp_dir("qodercn");
+        // Neither directory exists: the executable name decides.
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoder"))),
+            home.join(".qoder")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(qodercli_config_dir_in(&home, None), home.join(".qoder"));
+        // The China build's directory wins once it exists.
+        fs::create_dir_all(home.join(".qoder-cn")).unwrap();
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder-cn")
+        );
+        let env = Env {
+            home: home.clone(),
+            os: "darwin".into(),
+            arch: "arm64".into(),
+            xdg_config_home: home.join(".config").to_string_lossy().into_owned(),
+            config_dir: home.join(".config").join("huddle"),
+            runtime_dir: home.join("run"),
+            mcp_port: 47699,
+            path_env: String::new(),
+            service_mode: "none".into(),
+            skill_source: None,
+            version: "2.1.0".into(),
+            isolate_apps: true,
+            test_clis: Some(vec!["qodercli"]),
+            test_hc: Some(None),
+            test_herdr: Some(None),
+        };
+        assert_eq!(env.qodercli_settings_path(), home.join(".qoder-cn/settings.json"));
+        assert_eq!(env.qodercli_skill_path(), home.join(".qoder-cn/skills/huddle"));
+        assert_eq!(
+            env.herdr_integration_env("qodercli"),
+            vec![(
+                "QODER_CONFIG_DIR",
+                home.join(".qoder-cn").to_string_lossy().into_owned()
+            )]
+        );
+        assert!(env.herdr_integration_env("claude").is_empty());
+        // A stale ~/.qoder does not divert the China build away from ~/.qoder-cn.
+        fs::create_dir_all(home.join(".qoder")).unwrap();
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qoderclicn"))),
+            home.join(".qoder-cn")
+        );
+        assert_eq!(
+            qodercli_config_dir_in(&home, Some(Path::new("/fake/bin/qodercli"))),
+            home.join(".qoder")
+        );
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn herdr_integrations_keep_qoder_config_dirs_isolated() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_dir("herdr-qoder-isolation");
+        let home = root.join("home");
+        fs::create_dir_all(home.join(".qoder-cn")).unwrap();
+        let herdr = root.join("herdr");
+        fs::write(
+            &herdr,
+            "#!/bin/sh\nif [ \"${QODER_CONFIG_DIR-}\" = \"$HOME/.qoder-cn\" ]; then\n  echo 'qodercli: missing'\nelse\n  echo 'qodercli: current'\nfi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&herdr, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = Env {
+            home: home.clone(),
+            os: "darwin".into(),
+            arch: "arm64".into(),
+            xdg_config_home: home.join(".config").to_string_lossy().into_owned(),
+            config_dir: home.join(".config").join("huddle"),
+            runtime_dir: home.join("run"),
+            mcp_port: 47699,
+            path_env: String::new(),
+            service_mode: "none".into(),
+            skill_source: None,
+            version: "2.1.0".into(),
+            isolate_apps: true,
+            test_clis: Some(vec!["qodercli"]),
+            test_hc: Some(None),
+            test_herdr: Some(None),
+        };
+
+        assert_eq!(
+            env.missing_herdr_integrations(&herdr),
+            vec!["qodercli"]
+        );
+
+        fs::write(&herdr, "#!/bin/sh\necho 'qodercli: current'\n").unwrap();
+        assert!(env.missing_herdr_integrations(&herdr).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

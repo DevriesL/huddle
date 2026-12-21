@@ -546,7 +546,7 @@ impl Hub {
             self.allocate_main_identity(&project, &profile.kind, &opts.name)?;
 
         let identity = main_identity(&agent_id, &cwd);
-        let session_id = if profile.kind == "claude" {
+        let session_id = if adapters::uses_session_id(&profile.kind) {
             new_uuid_v4()
         } else {
             String::new()

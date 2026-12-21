@@ -564,7 +564,7 @@ impl Hub {
             .to_string();
         let identity = sub_identity(&sub_id, &caller.id, &cwd);
 
-        let (session_id, marker_line) = if profile.kind == "claude" {
+        let (session_id, marker_line) = if adapters::uses_session_id(&profile.kind) {
             (new_uuid_v4(), String::new())
         } else {
             let marker = format!("m-{}", random_hex(4));

@@ -19,6 +19,9 @@
         "Bash(huddle *)"
       ]
     },
+    "qodercli": {
+      "args": []
+    },
     "agy": {
       "args": []
     }
@@ -76,6 +79,16 @@
       ],
       "after_start": [],
       "use": "Grok. Bounded scripts and tools; run-fail-fix against one command with a clear pass condition; driving a CLI, TUI or service as its user against a checklist; questions whose answer must be current (it answers from memory unless the prompt asks it to search the live web)."
+    },
+    {
+      "name": "qodercli",
+      "kind": "qodercli",
+      "args": [
+        "--permission-mode",
+        "auto"
+      ],
+      "after_start": [],
+      "use": "Qoder CLI. A different model family for implementation, review or analysis when a second perspective helps."
     },
     {
       "name": "agy",

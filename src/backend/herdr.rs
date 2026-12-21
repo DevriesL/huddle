@@ -1014,3 +1014,43 @@ impl Backend for HerdrBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qoder_agent_status_maps_to_qoder_kind() {
+        let backend = HerdrBackend::new(PathBuf::from("/fake/herdr"), "test");
+        let pane = HerdrPane {
+            pane_id: "p1".into(),
+            workspace_id: "w1".into(),
+            cwd: "/tmp/project".into(),
+            foreground_cwd: "/tmp/project".into(),
+            title: "Qoder".into(),
+            tokens: BTreeMap::new(),
+        };
+        let agent = HerdrAgent {
+            pane_id: "p1".into(),
+            name: "project-qoder".into(),
+            agent: "Qoder".into(),
+            agent_status: "idle".into(),
+            state_change_seq: 7,
+        };
+        let record = backend.map_pane_record(&pane, Some(&agent));
+        assert_eq!(record.status_app, "Qoder");
+        assert_eq!(record.status_state, "idle");
+        assert_eq!(record.turn, 7);
+        assert_eq!(crate::hub::detect_kind(&record), "qodercli");
+
+        let no_status = backend.map_pane_record(
+            &pane,
+            Some(&HerdrAgent {
+                agent_status: String::new(),
+                ..agent
+            }),
+        );
+        assert!(!no_status.has_status);
+        assert_eq!(crate::hub::detect_kind(&no_status), "");
+    }
+}

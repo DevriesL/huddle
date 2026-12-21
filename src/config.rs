@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "qodercli"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 
@@ -309,25 +309,54 @@ fn opt_str_array(
     }
 }
 
-/// Locates the executable for one of the five CLI kinds on PATH or known user install dirs.
-pub fn find_cli(kind: &str) -> Option<PathBuf> {
-    if let Some(found) = look_path(kind) {
-        return Some(found);
-    }
-    let bin_name = if cfg!(windows) {
-        format!("{kind}.exe")
+/// Executable names a kind may be installed under. The international Qoder CLI
+/// is currently documented as `qoder` and also ships as `qodercli`; the China
+/// build is `qoderclicn`, with `qodercn` and `qoder` accepted as aliases.
+pub fn cli_bin_names(kind: &str) -> &'static [&'static str] {
+    if kind == "qodercli" {
+        &["qodercli", "qoderclicn", "qodercn", "qoder"]
     } else {
-        kind.to_string()
-    };
-    let mut candidates = Vec::new();
-    if let Ok(home) = paths::home_dir() {
-        if kind == "kimi" {
-            candidates.push(home.join(".kimi-code").join("bin").join(&bin_name));
-        }
-        candidates.push(home.join(".local").join("bin").join(&bin_name));
+        &[]
     }
-    if cfg!(target_os = "macos") {
-        candidates.push(PathBuf::from("/opt/homebrew/bin").join(&bin_name));
+}
+
+/// Locates the executable for one of the supported CLI kinds on PATH or known user install dirs.
+pub fn find_cli(kind: &str) -> Option<PathBuf> {
+    let aliases = cli_bin_names(kind);
+    let names: Vec<&str> = if aliases.is_empty() {
+        vec![kind]
+    } else {
+        aliases.to_vec()
+    };
+    for name in &names {
+        if let Some(found) = look_path(name) {
+            return Some(found);
+        }
+    }
+    let mut candidates = Vec::new();
+    for name in &names {
+        let bin_name = if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        };
+        if let Ok(home) = paths::home_dir() {
+            if *name == "kimi" {
+                candidates.push(home.join(".kimi-code").join("bin").join(&bin_name));
+            }
+            if *name == "qoderclicn" || *name == "qodercn" {
+                candidates.push(
+                    home.join(".qoder-cn")
+                        .join("bin")
+                        .join(name)
+                        .join(&bin_name),
+                );
+            }
+            candidates.push(home.join(".local").join("bin").join(&bin_name));
+        }
+        if cfg!(target_os = "macos") {
+            candidates.push(PathBuf::from("/opt/homebrew/bin").join(&bin_name));
+        }
     }
     for c in candidates {
         if c.is_file() {
@@ -387,6 +416,9 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::util::random_hex;
+    use std::sync::Mutex;
+
+    static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("huddle-cfg-{tag}-{}", random_hex(4)));
@@ -469,11 +501,47 @@ mod tests {
         let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
-            vec!["claude", "codex", "kimi", "kimi-scan", "grok", "agy", "agy-boost", "agy-swarm"]
+            vec![
+                "claude", "codex", "kimi", "kimi-scan", "grok", "qodercli", "agy", "agy-boost",
+                "agy-swarm"
+            ]
         );
         assert_eq!(cfg.limits.max_children, 4);
         assert_eq!(cfg.limits.max_subagents, 10);
         assert_eq!(cfg.mains["grok"].args, vec!["--allow", "Bash(huddle *)"]);
+        assert!(cfg.mains["qodercli"].args.is_empty());
+        assert_eq!(cfg.profiles["qodercli"].args, vec!["--permission-mode", "auto"]);
         assert_eq!(cfg.profiles["agy-boost"].after_start, vec!["/boost"]);
+    }
+
+    #[test]
+    fn qoder_cli_aliases_and_path_resolution() {
+        assert_eq!(
+            cli_bin_names("qodercli"),
+            &["qodercli", "qoderclicn", "qodercn", "qoder"]
+        );
+
+        let _guard = PATH_LOCK.lock().unwrap();
+        let dir = temp_dir("qoder-path");
+        #[cfg(windows)]
+        let bin = dir.join("qoder.exe");
+        #[cfg(not(windows))]
+        let bin = dir.join("qoder");
+        fs::write(&bin, b"fake qoder").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let old_path = env::var_os("PATH");
+        env::set_var("PATH", &dir);
+        let found = find_cli("qodercli");
+        match old_path {
+            Some(path) => env::set_var("PATH", path),
+            None => env::remove_var("PATH"),
+        }
+        assert_eq!(found.as_deref(), Some(bin.as_path()));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

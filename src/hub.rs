@@ -90,6 +90,7 @@ fn map_app_word(app: &str) -> &'static str {
         "kimi" | "kimi-code" | "kimi-cli" => "kimi",
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
+        "qodercli" | "qoder-cli" | "qoder" | "qoderclicn" | "qodercn" => "qodercli",
         _ => "",
     }
 }
@@ -109,6 +110,7 @@ fn map_argv0(argv0: &str) -> &'static str {
         "kimi" | "kimi-code" => "kimi",
         "grok" => "grok",
         "agy" => "agy",
+        "qodercli" | "qoder" | "qoderclicn" | "qodercn" => "qodercli",
         _ => "",
     }
 }
@@ -2814,9 +2816,28 @@ mod tests {
         assert_eq!(detect_kind(&r), "kimi");
         r.status_app = "antigravity".into();
         assert_eq!(detect_kind(&r), "agy");
+        for app in ["qodercli", "qoder-cli", "qoder", "qoderclicn", "qodercn"] {
+            r.status_app = app.into();
+            assert_eq!(detect_kind(&r), "qodercli");
+        }
         r.status_app = "unknown".into();
+        for exe in [
+            "/opt/homebrew/bin/qodercli",
+            r"C:\bin\qodercli.exe",
+            "qoder",
+            "qoderclicn",
+            "qodercn",
+        ] {
+            r.foreground_argv = vec![exe.into()];
+            assert_eq!(detect_kind(&r), "qodercli");
+        }
         r.foreground_argv = vec!["/opt/homebrew/bin/codex".into()];
         assert_eq!(detect_kind(&r), "codex");
+        r.status_app = " QODER ".into();
+        r.foreground_argv.clear();
+        assert_eq!(detect_kind(&r), "qodercli");
+        r.reported = false;
+        assert_eq!(detect_kind(&r), "");
         r.state = "finished".into();
         assert_eq!(detect_kind(&r), "");
     }

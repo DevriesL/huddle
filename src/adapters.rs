@@ -12,8 +12,14 @@ pub fn instructions_flag(kind: &str) -> bool {
     !matches!(kind, "kimi" | "agy")
 }
 
+/// CLIs that accept a caller-chosen session id (`--session-id <uuid>`), so huddle
+/// can find their transcript by id instead of scanning for a prompt marker.
+pub fn uses_session_id(kind: &str) -> bool {
+    matches!(kind, "claude" | "qodercli")
+}
+
 pub fn needs_marker(kind: &str) -> bool {
-    kind != "claude"
+    !uses_session_id(kind)
 }
 
 pub fn task_commands(kind: &str) -> &'static [&'static str] {
@@ -32,7 +38,7 @@ pub fn launch_args(
     log_path: &str,
 ) -> Vec<String> {
     match kind {
-        "claude" => {
+        "claude" | "qodercli" => {
             let mut args = base.to_vec();
             if !session_id.is_empty() {
                 args.push("--session-id".into());
@@ -97,6 +103,12 @@ pub fn startup_gate(
         "claude" => {
             if trusted && screen.contains("Yes, I trust this folder") {
                 return Some(("trust", &[&["down"], &["enter"]]));
+            }
+        }
+        "qodercli" => {
+            // Qoder CLI selects "Trust folder" by default.
+            if trusted && screen.contains("Do you trust the files in this folder?") {
+                return Some(("trust", &[&["enter"]]));
             }
         }
         "codex" => {
@@ -474,6 +486,44 @@ mod tests {
             mode_step("agy", "foo\n? for shortcuts   auto · Gemini 4", "auto"),
             (&[][..], true)
         );
+    }
+
+    #[test]
+    fn qodercli_launch_and_trust_gate() {
+        let args = launch_args(
+            "qodercli",
+            &["--permission-mode".into(), "auto".into()],
+            "id-text",
+            "1111-2222",
+            "",
+        );
+        assert_eq!(
+            args,
+            vec![
+                "--permission-mode",
+                "auto",
+                "--session-id",
+                "1111-2222",
+                "--append-system-prompt",
+                "id-text"
+            ]
+        );
+        assert!(uses_session_id("qodercli"));
+        assert!(!needs_marker("qodercli"));
+
+        let screen = "Do you trust the files in this folder?\n\u{276f} Trust folder\n  Don't trust and exit";
+        let (gate, keys) = startup_gate("qodercli", screen, true).expect("trust gate");
+        assert_eq!(gate, "trust");
+        assert_eq!(keys, &[&["enter"][..]]);
+        assert!(startup_gate("qodercli", screen, false).is_none());
+        for screen in [
+            "Trust folder",
+            "❯ Trust folder\n  Don't trust and exit",
+            "Yes, I trust this folder",
+            "Do you trust the files in this folder",
+        ] {
+            assert!(startup_gate("qodercli", screen, true).is_none(), "{screen:?}");
+        }
     }
 
     #[test]
