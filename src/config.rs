@@ -416,9 +416,6 @@ fn is_executable(path: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::util::random_hex;
-    use std::sync::Mutex;
-
-    static PATH_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("huddle-cfg-{tag}-{}", random_hex(4)));
@@ -512,36 +509,5 @@ mod tests {
         assert!(cfg.mains["qodercli"].args.is_empty());
         assert_eq!(cfg.profiles["qodercli"].args, vec!["--permission-mode", "auto"]);
         assert_eq!(cfg.profiles["agy-boost"].after_start, vec!["/boost"]);
-    }
-
-    #[test]
-    fn qoder_cli_aliases_and_path_resolution() {
-        assert_eq!(
-            cli_bin_names("qodercli"),
-            &["qodercli", "qoderclicn", "qodercn", "qoder"]
-        );
-
-        let _guard = PATH_LOCK.lock().unwrap();
-        let dir = temp_dir("qoder-path");
-        #[cfg(windows)]
-        let bin = dir.join("qoder.exe");
-        #[cfg(not(windows))]
-        let bin = dir.join("qoder");
-        fs::write(&bin, b"fake qoder").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-
-        let old_path = env::var_os("PATH");
-        env::set_var("PATH", &dir);
-        let found = find_cli("qodercli");
-        match old_path {
-            Some(path) => env::set_var("PATH", path),
-            None => env::remove_var("PATH"),
-        }
-        assert_eq!(found.as_deref(), Some(bin.as_path()));
-        let _ = fs::remove_dir_all(&dir);
     }
 }

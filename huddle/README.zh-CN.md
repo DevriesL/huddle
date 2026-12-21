@@ -3,9 +3,9 @@
 [English](README.md)
 
 让你的 coding agent 协同工作。huddle 让你在 [herdr-app](https://herdr.dev) 或 herdr
-里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI）能互相找到、
-互相求助，还能把活交给任意一种 CLI 的子 agent。你还可以在桌面上的 ChatGPT 或 Claude
-里指挥它们所有人。
+里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI）能
+互相找到、互相求助，还能把活交给任意一种 CLI 的子 agent。你还可以在桌面上的 ChatGPT
+或 Claude 里指挥它们所有人。
 
 - **不同项目的 agent 能对话。** `api` 仓库里的 agent 可以请负责数据库的 agent 清空一张表，
   回复会直接回到它自己的对话里。
@@ -42,7 +42,8 @@
 - x64 的 Windows 10（1803 及以上）或 Windows 11、Apple 芯片的 macOS，或 Linux（x64 或
   arm64）
 - [herdr-app](https://herdr.dev)，或 herdr 0.9.5 及以上
-- 至少装好并登录以下之一：Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI（`qoder`、`qodercli` 或 `qoderclicn`）
+- 至少装好并登录以下之一：Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、
+  Qoder CLI（`qoder`、`qodercli` 或 `qoderclicn`）
 - 可选：ChatGPT 或 Claude 桌面端，用来在那里指挥你的 agent
 
 从 GitHub release 下载适合你平台的 ZIP。
@@ -70,11 +71,12 @@ skill 会带它走完每一步（[references/setup.md](references/setup.md)）�
 huddle doctor                            # 检查结果
 ```
 
-`huddle install` 会把 `~/.agents/skills/huddle` 作为安装好的那一份（Claude Code、Qoder CLI 和
-Antigravity 从这里取），把 `huddle` 放到 PATH 上，启动 huddle 的后台服务并设为登录时
-自动启动，把 Codex 设为每个会话在自己的终端里运行，并在 Claude Code、Qoder CLI 和
-Antigravity 的权限设置里放行 `huddle`（改之前先备份）。装了 herdr 的话，还会安装 herdr 的集成并把
-huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，会把它们接上 huddle。
+`huddle install` 会把 `~/.agents/skills/huddle` 作为安装好的那一份（Claude Code、
+Qoder CLI 和 Antigravity 从这里取），把 `huddle` 放到 PATH 上，启动 huddle 的后台服务
+并设为登录时自动启动，把 Codex 设为每个会话在自己的终端里运行，并在 Claude Code、
+Qoder CLI 和 Antigravity 的权限设置里放行 `huddle`（改之前先备份）。装了 herdr 的话，
+还会安装 herdr 的集成并把 huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，
+会把它们接上 huddle。
 
 **更新时**，把新版本解压到任意位置，再运行上面对应平台的安装命令。
 你的 profile 和职责都会保留。2.1 之前的 profile（`agents.toml`）需要转成 `agents.json`：
@@ -117,11 +119,11 @@ huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，�
 ## 子 agent 的 profile
 
 profile 就是一个 CLI 加上它的参数，默认有 `claude`、`codex`、`kimi`、`kimi-scan`、
-`grok`、`qodercli`、`agy`、`agy-boost`、`agy-swarm`。每个都用该 CLI 的默认模型，运行在它的自动审查
-模式下：常规工作不停顿，有风险的操作由 CLI 自己的审查机制判断（Kimi 没有审查机制，会先
-问）。你可以编辑配置目录下的 `agents.json` 来修改或添加 profile（比如指定模型和推理强度的
-Codex profile），或调整上限（默认每个 agent 同时最多 4 个子 agent，总共 10 个；
-`max_subagents` 设为 0 就不限总数）。
+`grok`、`qodercli`、`agy`、`agy-boost`、`agy-swarm`。每个都用该 CLI 的默认模型，运行在
+它的自动审查模式下：常规工作不停顿，有风险的操作由 CLI 自己的审查机制判断（Kimi 没有
+审查机制，会先问）。你可以编辑配置目录下的 `agents.json` 来修改或添加 profile（比如
+指定模型和推理强度的 Codex profile），或调整上限（默认每个 agent 同时最多 4 个子
+agent，总共 10 个；`max_subagents` 设为 0 就不限总数）。
 Windows 的配置目录是 `%APPDATA%\huddle`，macOS 和 Linux 的是 `~/.config/huddle`。
 `huddle profiles` 显示 agent 看到的内容。
 
@@ -163,8 +165,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 - 你从桌面应用发出的就算你本人，包括替 agent 回答权限确认、关掉 agent。只接上你自己在用
   的应用。
 - 子 agent 的操作由它的 CLI 自己的审查机制把关：Claude Code 的 auto 模式、Codex 的自动
-  审查、Grok、Qoder CLI 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会先问。想换一种
-  运行方式，修改 profile 的参数即可。
+  审查、Grok、Qoder CLI 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会
+  先问。想换一种运行方式，修改 profile 的参数即可。
 
 ## 排查问题
 
@@ -174,7 +176,7 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 
 测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.337、
 Codex 0.172.0、Grok 1.0.92、Antigravity CLI 1.5.25，macOS。
-Qoder CLI（国内版 `qoderclicn` 1.2.1）单独在 hc 上于 macOS 测试。
+Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过。
 
 ## 文件
 

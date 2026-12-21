@@ -54,8 +54,9 @@ their terminal). Depending on what is installed it will:
 
 - make `~/.agents/skills/huddle` the installed copy of this skill (Codex, Kimi
   and Grok read skills there), link it into `~/.claude/skills` for Claude
-  Code, link it into `~/.qoder/skills` (or `~/.qoder-cn/skills` for `qoderclicn`)
-  for Qoder CLI and copy it into `~/.gemini/config/skills` for agy;
+  Code, link it into `~/.qoder/skills` (or `~/.qoder-cn/skills` for
+  `qoderclicn`) for Qoder CLI and copy it into `~/.gemini/config/skills` for
+  agy;
 - add the installed executable directory to the Windows user Path, or link
   `huddle` into `~/.local/bin` on macOS and Linux;
 - start huddle's background service and register it to start at login
@@ -156,8 +157,8 @@ ask before running it.
   `huddle doctor` says whether it is registered to start at login, and
   `huddle install` registers it.
 - **Every huddle command asks for permission**: run `huddle install` again
-  (it adds the rules for Claude Code, Grok, Qoder CLI and agy). Kimi asks before
-  commands unless started with `-y`; approve huddle when it asks.
+  (it adds the rules for Claude Code, Grok, Qoder CLI and agy). Kimi asks
+  before commands unless started with `-y`; approve huddle when it asks.
 - **A desktop app does not show huddle**: restart the app (ChatGPT: use Work
   mode). `huddle doctor` checks that its entry points at the current
   address and token.

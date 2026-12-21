@@ -88,7 +88,7 @@
         "auto"
       ],
       "after_start": [],
-      "use": "Qoder CLI. A different model family for implementation, review or analysis when a second perspective helps."
+      "use": "Qoder CLI on its Auto tier, which picks the model for each task. Implementation, review or analysis when a second perspective helps."
     },
     {
       "name": "agy",

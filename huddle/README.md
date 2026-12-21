@@ -4,9 +4,9 @@
 
 Your coding agents, working together. huddle lets the agents you run in
 [herdr-app](https://herdr.dev) or herdr (Claude Code, Codex, Kimi Code, Grok,
-Antigravity CLI, Qoder CLI) find each other, ask each other for help, and hand
-work to subagents on any of those CLIs. And you can direct all of them from ChatGPT
-or Claude on your desktop.
+Antigravity CLI, Qoder CLI) find each other, ask each other for help, and
+hand work to subagents on any of those CLIs. And you can direct all of them
+from ChatGPT or Claude on your desktop.
 
 - **Agents in different projects talk.** The agent in your `api` repo can ask
   the agent that looks after your database to reset a table, and gets the
@@ -81,12 +81,13 @@ huddle doctor                            # checks the result
 ```
 
 `huddle install` makes `~/.agents/skills/huddle` the installed copy (Claude
-Code, Qoder CLI and Antigravity get theirs from it), puts `huddle` on your PATH, starts
-huddle's background service and has it start at login, sets Codex to run each
-session in its own terminal, and allows `huddle` in Claude Code's, Qoder CLI's and
-Antigravity's permission settings (with backups). With herdr installed, it
-also installs herdr's integrations and links huddle into herdr as a plugin.
-With ChatGPT or Claude desktop installed, it connects them to huddle.
+Code, Qoder CLI and Antigravity get theirs from it), puts `huddle` on your
+PATH, starts huddle's background service and has it start at login, sets
+Codex to run each session in its own terminal, and allows `huddle` in Claude
+Code's, Qoder CLI's and Antigravity's permission settings (with backups).
+With herdr installed, it also installs herdr's integrations and links huddle
+into herdr as a plugin. With ChatGPT or Claude desktop installed, it connects
+them to huddle.
 
 **To update**, unzip the new version and repeat the install command for your
 platform. Your profiles and charters are kept. Profiles from
@@ -141,11 +142,11 @@ command form for apps that start a program instead.
 ## Subagent profiles
 
 A profile is a CLI plus its arguments: `claude`, `codex`, `kimi`,
-`kimi-scan`, `grok`, `qodercli`, `agy`, `agy-boost`, `agy-swarm` by default. Each runs on
-that CLI's default model in its auto-review mode: routine work runs without
-stopping, and the CLI's own reviewer judges risky actions (Kimi, which has no
-reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on Windows
-or `~/.config/huddle` on macOS and Linux to change them, add your
+`kimi-scan`, `grok`, `qodercli`, `agy`, `agy-boost`, `agy-swarm` by default.
+Each runs on that CLI's default model in its auto-review mode: routine work
+runs without stopping, and the CLI's own reviewer judges risky actions (Kimi,
+which has no reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on
+Windows or `~/.config/huddle` on macOS and Linux to change them, add your
 own (for example a Codex profile on a specific model and reasoning effort), or
 change the limits (by default 4 live subagents per agent, 10 in total; set
 `max_subagents` to 0 for no total limit). `huddle profiles` shows what your
@@ -196,9 +197,9 @@ agents use the `huddle` command.
   agent's permission prompt or closing an agent. Connect only apps you use
   yourself.
 - A subagent's actions are checked by its CLI's own reviewer: Claude Code's
-  auto mode, Codex's auto-review, Grok's, Qoder CLI's and Antigravity's auto mode. Kimi has
-  no reviewer; it asks before sensitive actions. Change a profile's arguments
-  to run it differently.
+  auto mode, Codex's auto-review, Grok's, Qoder CLI's and Antigravity's auto
+  mode. Kimi has no reviewer; it asks before sensitive actions. Change a
+  profile's arguments to run it differently.
 
 ## Troubleshooting
 
@@ -209,12 +210,13 @@ CLI versions: after an upgrade, `huddle selftest` checks your CLIs.
 
 Tested with herdr-app 0.1.20 (herdr-core 0.1.22), herdr 0.9.5, Claude Code
 2.1.337, Codex 0.172.0, Grok 1.0.92 and Antigravity CLI 1.5.25, on macOS.
-Qoder CLI (`qoderclicn` 1.2.1) was tested separately with hc on macOS.
+Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only.
 
 ## Files
 
 - `~/.agents/skills/huddle/`: the installed skill and program
-- `~/.qoder/` (or `~/.qoder-cn/` for the China build): Qoder CLI settings, skills and transcripts
+- `~/.qoder/` (or `~/.qoder-cn/` for the China build): Qoder CLI's settings,
+  skills and transcripts
 - `%APPDATA%\huddle` on Windows or `~/.config/huddle/` on macOS and Linux holds
   your profiles (`agents.json`), each main agent's
   charter (`mains.json`) and the desktop apps' token (`mcp-token`)
