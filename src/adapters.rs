@@ -124,8 +124,9 @@ pub fn startup_gate(
             }
         }
         "kimi" => {
+            // Kimi 2.10 asks "Trust this project?"; earlier versions "Trust this folder?".
             if trusted
-                && screen.contains("Trust this folder?")
+                && (screen.contains("Trust this project?") || screen.contains("Trust this folder?"))
                 && screen.contains("Trust and continue")
             {
                 return Some(("trust", &[&["enter"]]));
