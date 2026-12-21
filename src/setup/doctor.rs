@@ -12,11 +12,11 @@ use std::time::Duration;
 const VERIFIED_VERSIONS: &[(&str, &str)] = &[
     ("hc", "0.1.22"),
     ("herdr", "0.9.5"),
-    ("claude", "2.1.332"),
-    ("codex", "0.172.0"),
-    ("kimi", "2.7.3"),
-    ("grok", "1.0.92"),
-    ("agy", "1.5.18"),
+    ("claude", "2.1.353"),
+    ("codex", "0.179.0"),
+    ("kimi", "2.10.2"),
+    ("grok", "1.0.116"),
+    ("agy", "1.6.1"),
 ];
 
 fn verified_version(name: &str) -> &'static str {

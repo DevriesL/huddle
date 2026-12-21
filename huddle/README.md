@@ -209,7 +209,8 @@ huddle reads each CLI's screen and conversation log, which can change between
 CLI versions: after an upgrade, `huddle selftest` checks your CLIs.
 
 Tested with herdr-app 0.1.20 (herdr-core 0.1.22), herdr 0.9.5, Claude Code
-2.1.337, Codex 0.172.0, Grok 1.0.92 and Antigravity CLI 1.5.25, on macOS.
+2.1.353, Codex 0.179.0, Kimi Code 2.10.2, Grok 1.0.116 and Antigravity CLI
+1.6.1, on macOS.
 Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only.
 
 ## Files

@@ -174,8 +174,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 [references/setup.md](references/setup.md#problems)。huddle 会读取每个 CLI 的屏幕和对话
 记录，这些可能随 CLI 版本变化：升级 CLI 之后，用 `huddle selftest` 检查一下。
 
-测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.337、
-Codex 0.172.0、Grok 1.0.92、Antigravity CLI 1.5.25，macOS。
+测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.353、
+Codex 0.179.0、Kimi Code 2.10.2、Grok 1.0.116、Antigravity CLI 1.6.1，macOS。
 Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过。
 
 ## 文件
