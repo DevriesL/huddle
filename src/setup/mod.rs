@@ -915,7 +915,9 @@ fn remove_link(path: &Path) -> std::io::Result<()> {
     {
         use std::os::windows::fs::FileTypeExt;
         if junction::exists(path).unwrap_or(false) {
-            return junction::delete(path);
+            // junction::delete clears the reparse point and leaves an empty folder.
+            junction::delete(path)?;
+            return fs::remove_dir(path);
         }
         if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
             return fs::remove_dir(path);
