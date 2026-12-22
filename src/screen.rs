@@ -31,6 +31,22 @@ pub fn input_empty(screen_ansi: &str) -> bool {
     false
 }
 
+/// Reports whether `after` shows the start or the end of `text` more often than
+/// `before` did, whatever the line wrapping and box drawing around it.
+pub fn shows_new(before: &str, after: &str, text: &str) -> bool {
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<char>>();
+    let text = letters(text);
+    let n = text.len().min(40);
+    if n == 0 {
+        return false;
+    }
+    let (before, after) = (letters(before), letters(after));
+    let count = |hay: &[char], part: &[char]| hay.windows(n).filter(|w| *w == part).count();
+    [&text[..n], &text[text.len() - n..]]
+        .iter()
+        .any(|part| count(&after, part) > count(&before, part))
+}
+
 fn is_prompt_line(plain: &str) -> bool {
     let rest = plain.trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\x0b', '│', '┃']);
     let mut chars = rest.chars();

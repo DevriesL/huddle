@@ -371,8 +371,43 @@ struct TargetQueue {
     items: VecDeque<DeliveryItem>,
     /// Ids of the items being typed into the target right now.
     sending: Vec<String>,
+    /// The last prompt typed into the target, when it was lost.
+    missed: Option<Missed>,
     wake: Arc<WakeSignal>,
     running: bool,
+}
+
+/// What became of a prompt typed into an agent.
+#[derive(Clone, Copy, PartialEq)]
+enum Typed {
+    Started,
+    /// No turn started, but the text shows on the screen.
+    Shown,
+    /// Neither: the text is lost.
+    Lost,
+}
+
+/// A prompt the target did not take: it started no turn and the text is not on
+/// its screen. A panel open in the CLI (agy's `/usage`) swallows a prompt this
+/// way while the status stays `idle`.
+struct Missed {
+    /// How many times in a row.
+    tries: u32,
+    at: Instant,
+    /// The target's turn and screen afterwards.
+    turn: i64,
+    screen: String,
+}
+
+impl Missed {
+    /// Whether to type the prompt again: at once after the target had a turn;
+    /// else once more after 30 seconds, then only when its screen has changed,
+    /// at growing intervals.
+    fn retry_due(&self, turn: i64, screen: &str) -> bool {
+        let pause = Duration::from_secs(30 << (self.tries - 1).min(4));
+        turn != self.turn
+            || (self.at.elapsed() >= pause && (self.tries == 1 || screen != self.screen))
+    }
 }
 
 impl TargetQueue {
@@ -380,6 +415,7 @@ impl TargetQueue {
         Self {
             items: VecDeque::new(),
             sending: Vec::new(),
+            missed: None,
             wake: WakeSignal::new(),
             running: false,
         }
@@ -1725,6 +1761,26 @@ impl Hub {
                 }
             }
 
+            let screen = self.backend.read(&addr, 0).unwrap_or_default();
+            // Tries so far without a turn in between.
+            let mut tries = 0;
+            let mut hold = false;
+            if let Some(TargetQueue { missed: Some(m), .. }) =
+                self.q_mu.lock().unwrap().queues.get(&item.target_id)
+            {
+                hold = !m.retry_due(rec.turn, &screen);
+                if m.turn == rec.turn {
+                    tries = m.tries;
+                }
+            }
+            if hold {
+                note_wait(&addr, format!("it did not take the text (tries: {tries})"));
+                if !wake.wait_timeout(&self.stop, Duration::from_secs(2)) {
+                    return DeliveryOutcome::Interrupted;
+                }
+                continue;
+            }
+
             let base_turn = rec.turn;
             let was_error = rec.status_state == "error";
             let if_status = if rec.status_state == "idle" {
@@ -1752,18 +1808,42 @@ impl Hub {
             let text = format_batch(texts, &random_hex(3));
             match self.backend.send(&addr, &text, if_status) {
                 Ok(()) => {
+                    // A request from a desktop app follows its turn itself and
+                    // reports when none starts.
+                    let typed = match op_id {
+                        Some(_) => Typed::Started,
+                        None => self.confirm_typed(&rec, &text, &screen),
+                    };
                     (self.log)(&format!(
-                        "delivered id={} to={} addr={addr} chars={}",
+                        "{} id={} to={} addr={addr} chars={}",
+                        match typed {
+                            Typed::Started => "delivered",
+                            Typed::Shown => "delivered, but no turn started yet",
+                            Typed::Lost => "not taken, stays queued",
+                        },
                         ids.join(","),
                         item.target_id,
                         text.len()
                     ));
                     if let Some(oid) = op_id {
                         self.on_op_message_delivered(oid, &addr, base_turn, was_error);
-                    } else if rec.backend_kind() == KIND_HERDR {
-                        self.confirm_herdr_prompt_submitted(&addr, base_turn);
                     }
-                    return DeliveryOutcome::Sent(ids);
+                    let missed = (typed == Typed::Lost).then(|| Missed {
+                        tries: tries + 1,
+                        at: Instant::now(),
+                        turn: base_turn,
+                        screen: self.backend.read(&addr, 0).unwrap_or_default(),
+                    });
+                    let lost = missed.is_some();
+                    if let Some(tq) = self.q_mu.lock().unwrap().queues.get_mut(&item.target_id) {
+                        tq.missed = missed;
+                        if lost {
+                            tq.sending.clear();
+                        }
+                    }
+                    if !lost {
+                        return DeliveryOutcome::Sent(ids);
+                    }
                 }
                 Err(e) => {
                     if let Some(tq) = self.q_mu.lock().unwrap().queues.get_mut(&item.target_id) {
@@ -1842,35 +1922,52 @@ impl Hub {
         labelled.unwrap_or_else(|| fallback_addr.to_string())
     }
 
-    fn confirm_herdr_prompt_submitted(&self, addr: &str, base_seq: i64) {
-        let check = |wait: Duration| -> bool {
+    /// Waits for the agent to start on `text`, just typed into it. `rec` and
+    /// `before` are the agent and its screen before the text went in.
+    fn confirm_typed(&self, rec: &TermRecord, text: &str, before: &str) -> Typed {
+        let addr = &rec.address;
+        let mut shown = false;
+        let mut started = |wait: Duration| -> bool {
             let deadline = Instant::now() + wait;
-            while Instant::now() < deadline {
-                if self.stop.load(Ordering::Relaxed) {
-                    return true;
-                }
+            loop {
                 match self.backend.get(addr) {
                     Ok(r) => {
-                        if r.turn > base_seq
+                        if r.turn > rec.turn
                             || r.status_state == "working"
                             || r.status_state == "blocked"
                         {
                             return true;
                         }
                     }
-                    Err(_) => return true,
+                    Err(e) if e.is_not_found() || e.is_finished() => return true,
+                    Err(_) => {}
                 }
-                if !sleep_interruptible(&self.stop, 300) {
-                    return true;
+                shown = shown
+                    || self
+                        .backend
+                        .read(addr, 0)
+                        .is_ok_and(|now| screen::shows_new(before, &now, text));
+                if Instant::now() >= deadline || !sleep_interruptible(&self.stop, 500) {
+                    return false;
                 }
             }
-            false
         };
-        if check(Duration::from_secs(15)) {
-            return;
+        if rec.backend_kind() == KIND_HERDR {
+            if started(Duration::from_secs(15)) {
+                return Typed::Started;
+            }
+            if !self.stop.load(Ordering::Relaxed) {
+                let _ = self.backend.keys(addr, &["enter"]);
+            }
         }
-        let _ = self.backend.keys(addr, &["enter"]);
-        let _ = check(Duration::from_secs(10));
+        // `hc send` has already waited a few seconds for the turn.
+        if started(Duration::from_secs(10)) {
+            Typed::Started
+        } else if shown {
+            Typed::Shown
+        } else {
+            Typed::Lost
+        }
     }
 
     // --- Messaging: Tell / Ask / Reply (port of internal/hub/questions.go) ---
@@ -2682,7 +2779,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((addr.to_string(), text.to_string()));
-            // Advance turn so confirm_herdr_prompt_submitted returns immediately.
+            // Advance turn so confirm_typed returns immediately.
             if let Some(r) = self.terms.lock().unwrap().get_mut(addr) {
                 r.turn += 1;
             }
