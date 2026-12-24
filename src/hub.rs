@@ -1,3 +1,6 @@
+#[path = "pane_bindings.rs"]
+mod pane_bindings;
+
 use crate::backend::{
     format_herdr_addr, herdr_scope, parse_herdr_session_from_socket, sleep_interruptible, Backend,
     Event, TermRecord, KIND_HERDR, SCOPE_HERDR_APP,
@@ -1006,6 +1009,7 @@ impl Hub {
         if kind.is_empty() {
             self.backend.set_labels(&rec.address, &labels)?;
             rec.labels.retain(|key, _| !labels.contains_key(key));
+            self.clear_binding(&rec.address);
             if !replaced.is_empty() {
                 (self.log)(&format!(
                     "cleared terminal={} {replaced}: the pane now runs {}, which huddle does not support",
@@ -1034,9 +1038,11 @@ impl Hub {
             }
         }
 
-        let default_id = unique_main_id(&main_id(&project, kind), &taken);
+        let base_default = main_id(&project, kind);
+        let default_id = unique_main_id(&base_default, &taken);
         let agent_id = self
-            .remembered_name(&default_id, &taken)
+            .bound_name(&rec.address, &base_default, &default_id, &taken)
+            .or_else(|| self.remembered_name(&default_id, &taken))
             .unwrap_or(default_id);
         let charter = self.remembered_charter(&agent_id);
 
@@ -1062,6 +1068,7 @@ impl Hub {
                 rec.labels.insert(k, v);
             }
         }
+        self.remember_binding(&rec.address, &agent_id);
         (self.log)(&format!(
             "adopted terminal={} id={agent_id} kind={kind} project={project}{}",
             rec.address,
@@ -1220,6 +1227,7 @@ impl Hub {
         // Until an agent chooses a name, it has the default one.
         self.remember_name(&old_id, &new_id, &old_id, &target.charter)
             .map_err(HubError::Internal)?;
+        self.remember_binding(&target.terminal, &new_id);
         (self.log)(&format!("renamed {old_id} to {new_id}"));
         Ok(new_id)
     }
@@ -2430,6 +2438,7 @@ impl Hub {
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;
         self.terms.write().unwrap().remove(&target.terminal);
+        self.clear_binding(&target.terminal);
         Ok(CloseResult { id: target.id })
     }
 

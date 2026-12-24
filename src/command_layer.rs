@@ -651,6 +651,7 @@ impl Hub {
                 (self.log)(&format!("remember name {agent_id} failed: {e}"));
             }
         }
+        self.remember_binding(&rec_addr, &agent_id);
 
         let op_id = self.new_op_id("s");
         let prompt = opts.prompt.trim().to_string();
