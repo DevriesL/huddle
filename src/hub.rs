@@ -589,6 +589,8 @@ pub struct Hub {
     /// in the middle of the other.
     pub(crate) result_mu: Mutex<()>,
     pub(crate) q_mu: Mutex<QueueState>,
+    /// The questions without a reply yet, as their files have them.
+    open_questions: Mutex<BTreeMap<String, QuestionRecord>>,
     pub(crate) active_turns: Mutex<BTreeMap<String, Arc<ActiveTurn>>>,
     pub(crate) active_ops: Mutex<BTreeMap<String, Arc<ActiveOp>>>,
 }
@@ -629,6 +631,7 @@ impl Hub {
                 queues: BTreeMap::new(),
                 waiters: BTreeMap::new(),
             }),
+            open_questions: Mutex::new(BTreeMap::new()),
             active_turns: Mutex::new(BTreeMap::new()),
             active_ops: Mutex::new(BTreeMap::new()),
         })
@@ -638,6 +641,7 @@ impl Hub {
         if let Err(e) = self.sync_and_adopt() {
             (self.log)(&format!("initial adopt failed: {e}"));
         }
+        self.load_open_questions();
         self.load_and_start_deliveries();
         self.resume_subagent_turns();
         self.resume_op_turns();
@@ -1582,7 +1586,7 @@ impl Hub {
                         w.deliver(Err(by));
                     }
                     if !self.questions_dir.as_os_str().is_empty() {
-                        let _ = fs::remove_file(self.question_path(&old.qid));
+                        self.forget_question(&old.qid);
                     }
                 }
             }
@@ -2167,7 +2171,7 @@ impl Hub {
                     self.remove_waiter(&qid, w);
                 }
                 if !self.questions_dir.as_os_str().is_empty() {
-                    let _ = fs::remove_file(self.question_path(&qid));
+                    self.forget_question(&qid);
                 }
                 return Err(e);
             }
@@ -2323,7 +2327,51 @@ impl Hub {
             return Ok(());
         }
         let encoded = format!("{}\n", json::to_string(&q.to_value()));
-        atomic_write_private(&self.question_path(&q.id), encoded.as_bytes())
+        atomic_write_private(&self.question_path(&q.id), encoded.as_bytes())?;
+        let mut open = self.open_questions.lock().unwrap();
+        if q.reply.is_none() {
+            open.insert(q.id.clone(), q.clone());
+        } else {
+            open.remove(&q.id);
+        }
+        Ok(())
+    }
+
+    fn forget_question(&self, qid: &str) {
+        self.open_questions.lock().unwrap().remove(qid);
+        let _ = fs::remove_file(self.question_path(qid));
+    }
+
+    fn load_open_questions(&self) {
+        let _qs = self.q_mu.lock().unwrap();
+        let Ok(entries) = fs::read_dir(&self.questions_dir) else {
+            return;
+        };
+        let mut open = self.open_questions.lock().unwrap();
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let qid = name.to_str().and_then(|n| n.strip_suffix(".json"));
+            if let Some(Ok(q)) = qid.map(|id| self.load_question_locked(id)) {
+                if q.reply.is_none() {
+                    open.insert(q.id.clone(), q);
+                }
+            }
+        }
+    }
+
+    /// Writes the queued messages and the open questions again after the
+    /// runtime folder was deleted. Running turns write their own files.
+    pub fn restore_files(&self) {
+        let qs = self.q_mu.lock().unwrap();
+        let open: Vec<QuestionRecord> =
+            self.open_questions.lock().unwrap().values().cloned().collect();
+        let saved = open
+            .iter()
+            .try_for_each(|q| self.save_question_locked(q))
+            .and_then(|()| self.persist_deliveries_locked(&qs));
+        if let Err(e) = saved {
+            (self.log)(&format!("write messages and questions again: {e}"));
+        }
     }
 
     pub(crate) fn load_question_locked(&self, qid: &str) -> Result<QuestionRecord, LoadQErr> {

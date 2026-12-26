@@ -1145,6 +1145,9 @@ impl Hub {
                     return;
                 }
                 tr.stop_requested = saved.stop_requested;
+            } else {
+                // Its file was deleted with the runtime folder.
+                let _ = self.save_turn(&at.sub_id, &tr);
             }
 
             let addr = at.addr_str();

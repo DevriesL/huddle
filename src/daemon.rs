@@ -42,12 +42,21 @@ pub fn scrub_environment() {
 }
 
 struct SyncLog {
-    file: Mutex<File>,
-    mirror_stderr: bool,
+    /// The log file, and whether lines go to stderr as well.
+    out: Mutex<(File, bool)>,
 }
 
 impl SyncLog {
-    fn open(path: &PathBuf) -> Result<Arc<Self>, String> {
+    fn open(path: &Path) -> Result<Arc<Self>, String> {
+        Ok(Arc::new(Self { out: Mutex::new(Self::open_file(path)?) }))
+    }
+
+    fn reopen(&self, path: &Path) -> Result<(), String> {
+        *self.out.lock().unwrap() = Self::open_file(path)?;
+        Ok(())
+    }
+
+    fn open_file(path: &Path) -> Result<(File, bool), String> {
         let mut opts = OpenOptions::new();
         opts.create(true).append(true);
         #[cfg(unix)]
@@ -59,10 +68,7 @@ impl SyncLog {
             .open(path)
             .map_err(|e| format!("open daemon log {}: {e}", path.display()))?;
         let mirror_stderr = !stderr_is_same_file(&file);
-        Ok(Arc::new(Self {
-            file: Mutex::new(file),
-            mirror_stderr,
-        }))
+        Ok((file, mirror_stderr))
     }
 
     fn write_raw(&self, line: &str) {
@@ -71,9 +77,9 @@ impl SyncLog {
         if !buf.ends_with('\n') {
             buf.push('\n');
         }
-        if let Ok(mut f) = self.file.lock() {
-            let _ = f.write_all(buf.as_bytes());
-            if self.mirror_stderr {
+        if let Ok(mut out) = self.out.lock() {
+            let _ = out.0.write_all(buf.as_bytes());
+            if out.1 {
                 let _ = io::stderr().write_all(buf.as_bytes());
             }
         }
@@ -105,6 +111,109 @@ fn stderr_is_same_file(_log_file: &File) -> bool {
     false
 }
 
+/// Tells one file at a path from another; on Windows all files look the same.
+fn file_id(meta: &fs::Metadata) -> (u64, u64) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        (0, 0)
+    }
+}
+
+/// Whether the file at `path` is no longer the one with `id`.
+fn is_lost(path: &Path, id: (u64, u64)) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => file_id(&meta) != id,
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    }
+}
+
+fn bind_socket(path: &Path) -> Result<(ipc::UnixListener, (u64, u64)), String> {
+    let _ = fs::remove_file(path);
+    let err = |e: io::Error| format!("listen on unix socket {}: {e}", path.display());
+    let ln = ipc::UnixListener::bind(path).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    // Windows may refuse to read a socket's metadata; `is_lost` needs none there.
+    let id = fs::symlink_metadata(path).map(|m| file_id(&m)).unwrap_or_default();
+    Ok((ln, id))
+}
+
+/// What the daemon holds open in its runtime folder. That folder is in /tmp on
+/// macOS and Linux, where a cleaner may delete it. The daemon would then keep
+/// its port while no command reaches it, so it puts its files back.
+struct RuntimeFiles {
+    lock: File,
+    lock_path: PathBuf,
+    socket: (u64, u64),
+    socket_path: PathBuf,
+    log: Arc<SyncLog>,
+    log_path: PathBuf,
+}
+
+impl RuntimeFiles {
+    fn socket_lost(&self) -> bool {
+        is_lost(&self.socket_path, self.socket)
+    }
+
+    fn file_lost(path: &Path, file: &File) -> bool {
+        file.metadata().is_ok_and(|m| is_lost(path, file_id(&m)))
+    }
+
+    fn lock_lost(&self) -> bool {
+        Self::file_lost(&self.lock_path, &self.lock)
+    }
+
+    fn log_lost(&self) -> bool {
+        Self::file_lost(&self.log_path, &self.log.out.lock().unwrap().0)
+    }
+
+    /// Puts back what was deleted. `Ok(None)` when nothing was; otherwise the
+    /// new listener if the socket was among it.
+    fn restore(&mut self, relay_dir: &Path) -> Result<Option<Option<ipc::UnixListener>>, String> {
+        let (lock, log, socket) = (self.lock_lost(), self.log_lost(), self.socket_lost());
+        if !lock && !log && !socket && relay_dir.is_dir() {
+            return Ok(None);
+        }
+        paths::ensure_runtime_dir()?;
+        paths::ensure_relay_dir()?;
+        if lock {
+            // Another daemon may be starting here: it leaves when it finds the
+            // port taken.
+            let file = open_lock(&self.lock_path)?;
+            file.try_lock()
+                .map_err(|e| format!("lock {}: {e}", self.lock_path.display()))?;
+            self.lock = file;
+        }
+        if log {
+            self.log.reopen(&self.log_path)?;
+        }
+        if !socket {
+            return Ok(Some(None));
+        }
+        let (ln, id) = bind_socket(&self.socket_path)?;
+        self.socket = id;
+        Ok(Some(Some(ln)))
+    }
+}
+
+fn open_lock(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("open daemon lock {}: {e}", path.display()))
+}
+
 struct IpcState {
     pid: u32,
     version: String,
@@ -128,12 +237,7 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
     let relay_dir = paths::ensure_relay_dir().map_err(|e| format!("ensure relay dir: {e}"))?;
 
     let lock_path = paths::lock_path()?;
-    let lock_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|e| format!("open daemon lock {}: {e}", lock_path.display()))?;
+    let lock_file = open_lock(&lock_path)?;
     let mut locked = lock_file.try_lock();
     if service && matches!(locked, Err(std::fs::TryLockError::WouldBlock)) {
         let runtime = paths::runtime_dir()?;
@@ -188,17 +292,14 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
     let mcp_unblock = mcp_server.unblock_handle();
 
     let sock_path = paths::socket_path()?;
-    let _ = fs::remove_file(&sock_path);
-
-    let unix_ln = {
-        use crate::ipc::UnixListener;
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
-        let ln = UnixListener::bind(&sock_path)
-            .map_err(|e| format!("listen on unix socket {}: {e}", sock_path.display()))?;
-        #[cfg(unix)]
-        let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
-        ln
+    let (unix_ln, sock_id) = bind_socket(&sock_path)?;
+    let mut files = RuntimeFiles {
+        lock: lock_file,
+        lock_path,
+        socket: sock_id,
+        socket_path: sock_path.clone(),
+        log: Arc::clone(&logger),
+        log_path,
     };
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -249,16 +350,17 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
         crate::util::spawn_thread(Box::new(move || mcp_server.serve(hub_mcp, stop_mcp, log_mcp)))
     };
 
-    let ipc_handle = {
+    let start_ipc = |ln: ipc::UnixListener| {
         let stop_ipc = Arc::clone(&stop);
         let st_ipc = Arc::clone(&state);
         let tx_ipc = err_tx.clone();
         crate::util::spawn_thread(Box::new(move || {
-            if let Err(e) = serve_ipc(unix_ln, stop_ipc, st_ipc) {
+            if let Err(e) = serve_ipc(ln, stop_ipc, st_ipc) {
                 let _ = tx_ipc.send(format!("ipc socket server: {e}"));
             }
         }))
     };
+    let mut ipc_handle = start_ipc(unix_ln);
 
     let relay_handle = {
         let stop_relay = Arc::clone(&stop);
@@ -274,9 +376,42 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
     ));
 
     let mut run_err: Option<String> = None;
+    let mut checked = Instant::now();
+    // Since when the runtime files are gone and could not be put back, and why.
+    let mut failing: Option<(Instant, String)> = None;
     loop {
         if stop_signaled() || stop.load(Ordering::Relaxed) {
             break;
+        }
+        if checked.elapsed() >= Duration::from_secs(1) {
+            checked = Instant::now();
+            match files.restore(&relay_dir) {
+                Ok(None) => {}
+                Ok(Some(ln)) => {
+                    failing = None;
+                    hub.restore_files();
+                    // The old listener's thread stays in accept, where nothing
+                    // reaches it any more.
+                    if let Some(ln) = ln {
+                        ipc_handle = start_ipc(ln);
+                    }
+                    log_daemon(&format!(
+                        "files were deleted from {}: put them back",
+                        paths::runtime_dir()?.display()
+                    ));
+                }
+                Err(e) => {
+                    let since = failing.as_ref().map_or(checked, |(at, _)| *at);
+                    if failing.as_ref().map_or(true, |(_, last)| *last != e) {
+                        log_daemon(&format!("files were deleted and cannot be put back yet: {e}"));
+                    }
+                    if since.elapsed() > Duration::from_secs(15) && files.lock_lost() {
+                        run_err = Some(format!("lost the runtime folder: {e}"));
+                        break;
+                    }
+                    failing = Some((since, e));
+                }
+            }
         }
         match err_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(e) => {
@@ -294,15 +429,20 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
     hub.wake_all_ops();
     mcp_unblock.unblock();
 
-    let _ = ipc::UnixStream::connect(&sock_path);
-    let _ = ipc_handle.join();
-    let _ = fs::remove_file(&sock_path);
+    // Without its own socket nothing can wake the listener; it ends with the
+    // process.
+    if !files.socket_lost() {
+        if ipc::UnixStream::connect(&sock_path).is_ok() {
+            let _ = ipc_handle.join();
+        }
+        let _ = fs::remove_file(&sock_path);
+    }
     let _ = relay_handle.join();
     let _ = mcp_handle.join();
     let _ = hub_handle.join();
 
     log_daemon(&format!("stopped pid={pid}"));
-    drop(lock_file);
+    drop(files);
 
     match run_err {
         Some(e) => Err(e),

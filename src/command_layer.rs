@@ -1762,6 +1762,9 @@ impl Hub {
                     return;
                 }
                 op.stop_requested = saved.stop_requested;
+            } else {
+                // Its file was deleted with the runtime folder.
+                let _ = self.save_op(&op);
             }
 
             let rec = match self.backend.get(&op.agent_addr) {
