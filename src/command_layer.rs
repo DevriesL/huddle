@@ -5,7 +5,7 @@ use crate::backend::{
 };
 use crate::config::{self, Config, Profile};
 use crate::hub::{
-    main_id, project_root, slug, to_agent_record, trim_cap, unique_main_id, Hub, HubError,
+    project_root, slug, to_agent_record, trim_cap, unique_main_id, Hub, HubError,
     LoadQErr, QuestionRecord, WakeSignal, LABEL_CHARTER, LABEL_DOING, LABEL_HERDR_AGENT,
     LABEL_HERDR_SPACE, LABEL_HERDR_TAB, LABEL_ID, LABEL_KIND, LABEL_MANAGED, LABEL_PROJECT,
     LABEL_TIER,
@@ -574,7 +574,10 @@ impl Hub {
         argv.push(cli_bin.to_string_lossy().into_owned());
         argv.extend(cli_args.iter().cloned());
 
-        let charter = self.remembered_charter(&agent_id);
+        let charter = match chosen_default {
+            Some(_) => self.remembered_charter(&agent_id),
+            None => String::new(),
+        };
         let mut labels = BTreeMap::new();
         labels.insert(LABEL_ID.to_string(), agent_id.clone());
         labels.insert(LABEL_TIER.to_string(), "main".to_string());
@@ -646,8 +649,8 @@ impl Hub {
         }
 
         if let Some(default_id) = chosen_default {
-            let charter = self.remembered_charter(&agent_id);
-            if let Err(e) = self.remember_name(&agent_id, &agent_id, &default_id, &charter) {
+            let unnamed = AgentRecord { id: default_id, ..Default::default() };
+            if let Err(e) = self.remember_name(&unnamed, &agent_id) {
                 (self.log)(&format!("remember name {agent_id} failed: {e}"));
             }
         }
@@ -1068,7 +1071,7 @@ impl Hub {
         };
 
         let trimmed = requested_name.trim();
-        let default_id = unique_main_id(&main_id(project, kind), &taken_ids);
+        let default_id = self.default_main_id(project, kind, taken_ids.clone());
         let (agent_id, chosen_default) = if !trimmed.is_empty() {
             let b = trim_cap(&slug(trimmed), 40);
             if b.is_empty() {
@@ -1078,10 +1081,7 @@ impl Hub {
             }
             (unique_main_id(&b, &taken_ids), Some(default_id))
         } else {
-            let id = self
-                .remembered_name(&default_id, &taken_ids)
-                .unwrap_or(default_id);
-            (id, None)
+            (default_id, None)
         };
         let mut hc_nm = hc_name(&agent_id, "main");
         if taken_names.contains(&hc_nm) {

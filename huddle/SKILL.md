@@ -42,9 +42,11 @@ huddle me --charter "Maintains the local Postgres and Redis: start/stop, migrati
 
 - **name**: what others call you. You start as `<project>-<cli>`; choose a
   short name for what this session is for, or the one your user gives you.
-  Your queued messages, open questions and charter keep working under it,
-  and the next agent started in this project with this CLI gets it back.
+  Your queued messages, open questions and charter keep working under it.
   While you have subagents you can only keep your current name.
+- Restarting herdr or your session loses your name. huddle then says you have
+  none and lists those used in this project with this CLI. Take yours back
+  with `huddle me --name <name>`; its charter comes with it.
 - Before your first `huddle tell`, `ask` or `spawn`, choose a name and set
   what you are doing; huddle refuses until you have.
 - **charter**: what this session is responsible for and what others may ask

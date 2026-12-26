@@ -88,9 +88,10 @@ Qoder CLI 和 Antigravity 的权限设置里放行 `huddle`（改之前先备份
 
 - **名字。** agent 一开始叫"项目名-CLI"。给别的 agent 发消息或开子 agent 之前，它会按自己
   在做的事起个名字（也可以由你指定），并写明正在做什么。你也可以用 `huddle rename` 或在桌面端
-  给它改名。下次在同一个项目里用同一种 CLI 开 agent 时，会沿用这个名字。
+  给它改名。herdr 或会话重启后，agent 会先显示最初的名字；等它下次用到 huddle 或收到消息时，
+  huddle 会列出这个项目里用过的名字，由它把自己的取回来。
 - **职责。** 告诉 agent 它负责什么，它会记成自己的 charter，其他 agent 找它之前会先看。
-  下一个同名 agent 会沿用这份职责。
+  谁再取回这个名字，就沿用这份职责。
 - **谁来回答。** 被别的 agent 问到时，agent 只在你允许的范围内回答；破坏性的或对外的请求
   （删数据、推送、部署、花钱）会回来问你。
 - **子 agent** 会显示在 herdr-app 的 agents 列表里、挂在父 agent 下面（在 herdr 里是名为
@@ -174,8 +175,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 [references/setup.md](references/setup.md#problems)。huddle 会读取每个 CLI 的屏幕和对话
 记录，这些可能随 CLI 版本变化：升级 CLI 之后，用 `huddle selftest` 检查一下。
 
-测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.353、
-Codex 0.179.0、Kimi Code 2.10.2、Grok 1.0.116、Antigravity CLI 1.6.1，macOS。
+测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.358、
+Codex 0.179.0、Kimi Code 2.10.2、Grok 1.0.116、Antigravity CLI 1.6.4，macOS。
 Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过。
 
 ## 文件

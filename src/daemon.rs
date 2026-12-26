@@ -602,12 +602,23 @@ fn sweep_stale_relay_files(relay_dir: &Path, max_age: Duration) {
 // --- IPC Dispatch ---
 
 fn dispatch_ipc(req: Request, state: &IpcState, cancel: &AtomicBool) -> Response {
-    let remind = !matches!(req.op.as_str(), OP_HERDR_EVENT | OP_INBOX);
+    let (event, inbox) = (req.op == OP_HERDR_EVENT, req.op == OP_INBOX);
     let from = req.from.clone();
     let mut resp = dispatch_op(req, state, cancel);
-    // Whatever the command, an agent hears of the messages that wait for it.
-    if remind {
+    if event {
+        return resp;
+    }
+    // Whatever the command, an agent hears of the messages that wait for it
+    // and of a name it may have lost.
+    if !inbox {
         resp.notice = state.hub.inbox_notice(&from);
+    }
+    let lost = state.hub.lost_name_notice_for(&from);
+    if !lost.is_empty() && !resp.error.as_ref().is_some_and(|e| e.message.contains(&lost)) {
+        if !resp.notice.is_empty() {
+            resp.notice.push('\n');
+        }
+        resp.notice.push_str(&lost);
     }
     resp
 }

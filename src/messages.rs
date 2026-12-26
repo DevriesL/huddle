@@ -121,6 +121,22 @@ pub fn format_mcp_ask(qid: &str, caller_label: &str, body: &str) -> String {
     )
 }
 
+/// What a main agent without a name is told: huddle calls it `id`, and these
+/// names, each with its charter, were used in its project with its CLI before.
+pub fn lost_name_text<'a>(id: &str, names: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let mut out = format!(
+        "[huddle] You have no name right now; huddle calls you {id}. A restart of herdr or of your session loses it. If this conversation shows that you had one of these names, take it back, and its charter comes with it: huddle me --name <name>"
+    );
+    for (name, charter) in names {
+        out.push_str(&format!("\n- {name}"));
+        if !charter.is_empty() {
+            out.push_str(&format!(": {}", collapse_excerpt(charter, 120)));
+        }
+    }
+    out.push_str("\nIf none of them was yours, leave them and choose a new one.");
+    out
+}
+
 /// "under a minute" or "12 min".
 pub fn fmt_wait(secs: f64) -> String {
     match (secs / 60.0) as u64 {

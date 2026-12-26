@@ -14,7 +14,8 @@ use crate::ipc::{
     ToValue,
 };
 use crate::messages::{
-    fmt_wait, format_ask, format_batch, format_reply_notice, format_tell, with_wait,
+    fmt_wait, format_ask, format_batch, format_reply_notice, format_tell, lost_name_text,
+    with_wait,
 };
 use crate::paths;
 use crate::screen;
@@ -168,23 +169,29 @@ pub fn unique_main_id(base: &str, taken: &BTreeSet<String>) -> String {
     if !taken.contains(base) {
         return base.to_string();
     }
-    for n in 2usize.. {
-        let suffix = format!("-{n}");
-        let room = 40 - suffix.len();
-        // Too long with the suffix: shorten the project part, keep the CLI.
-        let prefix = match base.rsplit_once('-') {
-            _ if base.len() <= room => base.to_string(),
-            Some((head, tail)) if tail.len() + 2 < room => {
-                format!("{}-{tail}", trim_cap(head, room - tail.len() - 1))
-            }
-            _ => trim_cap(base, room),
-        };
-        let cand = format!("{prefix}{suffix}");
-        if !taken.contains(&cand) {
-            return cand;
+    (2usize..)
+        .map(|n| numbered_main_id(base, n))
+        .find(|id| !taken.contains(id))
+        .unwrap()
+}
+
+fn numbered_main_id(base: &str, n: usize) -> String {
+    let suffix = format!("-{n}");
+    let room = 40 - suffix.len();
+    // Too long with the suffix: shorten the project part, keep the CLI.
+    let prefix = match base.rsplit_once('-') {
+        _ if base.len() <= room => base.to_string(),
+        Some((head, tail)) if tail.len() + 2 < room => {
+            format!("{}-{tail}", trim_cap(head, room - tail.len() - 1))
         }
-    }
-    unreachable!()
+        _ => trim_cap(base, room),
+    };
+    format!("{prefix}{suffix}")
+}
+
+/// Whether `id` is `base` or `base` with a number, as `unique_main_id` makes it.
+fn is_default_id(id: &str, base: &str) -> bool {
+    id == base || (2..100).any(|n| numbered_main_id(base, n) == id)
 }
 
 pub fn project_root(cwd: &str) -> String {
@@ -220,9 +227,17 @@ struct MainMemoryEntry {
     updated: f64,
     /// The agent chose this name (huddle me --name, huddle rename, -n).
     named: bool,
-    /// For a chosen name, the name huddle gives that agent by default: an
-    /// agent that would get the default name gets the chosen one instead.
+    /// For a chosen name, the default name that agent had before. It tells
+    /// which project and CLI the name was used with.
     default: String,
+}
+
+impl MainMemoryEntry {
+    /// Whether an agent in the project and CLI that `base` stands for had this
+    /// name, `id`.
+    fn belongs_to(&self, id: &str, base: &str) -> bool {
+        is_default_id(if self.named { &self.default } else { id }, base)
+    }
 }
 
 fn write_mains_map(path: &Path, data: &BTreeMap<String, MainMemoryEntry>) -> Result<(), String> {
@@ -1034,17 +1049,15 @@ impl Hub {
             }
         }
 
-        let default_id = unique_main_id(&main_id(&project, kind), &taken);
-        let agent_id = self
-            .remembered_name(&default_id, &taken)
-            .unwrap_or(default_id);
-        let charter = self.remembered_charter(&agent_id);
+        // Which of the names used here before is this agent's, if any, only the
+        // agent can tell: `lost_name_notice` asks it.
+        let agent_id = self.default_main_id(&project, kind, taken);
 
         labels.insert(LABEL_ID.to_string(), agent_id.clone());
         labels.insert(LABEL_TIER.to_string(), "main".to_string());
         labels.insert(LABEL_KIND.to_string(), kind.to_string());
         labels.insert(LABEL_PROJECT.to_string(), project.clone());
-        labels.insert(LABEL_CHARTER.to_string(), charter.clone());
+        labels.insert(LABEL_CHARTER.to_string(), String::new());
         labels.insert(LABEL_DOING.to_string(), String::new());
         if rec.backend_kind() == KIND_HERDR {
             labels.insert(
@@ -1110,40 +1123,95 @@ impl Hub {
             .is_some_and(|e| e.named)
     }
 
-    /// The name an agent chose before, for an agent whose default name is
-    /// `default_id`, unless a live agent has it.
-    pub(crate) fn remembered_name(&self, default_id: &str, taken: &BTreeSet<String>) -> Option<String> {
-        if self.mains_path.as_os_str().is_empty() {
-            return None;
+    /// The name for a main agent that has not chosen one: its project and CLI,
+    /// with a number when a live agent has that name or an agent chose it before.
+    pub(crate) fn default_main_id(
+        &self,
+        project: &str,
+        kind: &str,
+        mut taken: BTreeSet<String>,
+    ) -> String {
+        if !self.mains_path.as_os_str().is_empty() {
+            let _guard = self.mains_mu.lock().unwrap();
+            let chosen = read_mains_map(&self.mains_path).into_iter().filter(|(_, e)| e.named);
+            taken.extend(chosen.map(|(id, _)| id));
         }
-        let _guard = self.mains_mu.lock().unwrap();
-        read_mains_map(&self.mains_path)
-            .into_iter()
-            .filter(|(id, e)| e.named && e.default == default_id && !taken.contains(id))
-            .max_by(|a, b| a.1.updated.total_cmp(&b.1.updated))
-            .map(|(id, _)| id)
+        unique_main_id(&main_id(project, kind), &taken)
     }
 
-    /// Records that the agent now called `old_id` chose `new_id`, keeping its
-    /// charter. `default_id` is its default name when `old_id` was not chosen.
-    pub(crate) fn remember_name(&self, old_id: &str, new_id: &str, default_id: &str, charter: &str) -> Result<(), String> {
+    /// Records that `agent` chose `new_id`. The name comes with the charter
+    /// kept for it when the agent has none; returns the charter.
+    pub(crate) fn remember_name(&self, agent: &AgentRecord, new_id: &str) -> Result<String, String> {
         if self.mains_path.as_os_str().is_empty() {
-            return Ok(());
+            return Ok(agent.charter.clone());
         }
         let _guard = self.mains_mu.lock().unwrap();
         let mut data = read_mains_map(&self.mains_path);
-        let old = data.remove(old_id).unwrap_or_default();
-        let default = if old.named { old.default } else { default_id.to_string() };
+        let mut default = agent.id.clone();
+        // An unnamed agent can have the default name of an earlier one, whose
+        // charter stays.
+        if data
+            .get(&agent.id)
+            .is_some_and(|e| e.named || e.charter == agent.charter)
+        {
+            let old = data.remove(&agent.id).unwrap();
+            if old.named {
+                default = old.default;
+            }
+        } else if let Some(e) = data.get(new_id).filter(|e| e.named) {
+            default = e.default.clone();
+        }
+        let charter = match data.get(new_id) {
+            Some(e) if agent.charter.is_empty() => e.charter.clone(),
+            _ => agent.charter.clone(),
+        };
         data.insert(
             new_id.to_string(),
             MainMemoryEntry {
-                charter: charter.to_string(),
+                charter: charter.clone(),
                 updated: now_unix_f64(),
                 named: true,
                 default,
             },
         );
-        write_mains_map(&self.mains_path, &data)
+        write_mains_map(&self.mains_path, &data)?;
+        Ok(charter)
+    }
+
+    /// Asks a main agent that has no name whether it had one of those used in
+    /// its project with its CLI before. Restarting herdr loses an agent's name,
+    /// while its conversation goes on. Empty when there is nothing to ask.
+    pub fn lost_name_notice(&self, agent: &AgentRecord) -> String {
+        if agent.tier != "main" || self.mains_path.as_os_str().is_empty() {
+            return String::new();
+        }
+        let base = main_id(&agent.project, &agent.kind);
+        let live: BTreeSet<String> =
+            self.list_mains_in("").into_iter().map(|a| a.id).filter(|id| *id != agent.id).collect();
+        let mut names: Vec<(String, MainMemoryEntry)> = {
+            let _guard = self.mains_mu.lock().unwrap();
+            let data = read_mains_map(&self.mains_path);
+            if data.get(&agent.id).is_some_and(|e| e.named) {
+                return String::new();
+            }
+            data.into_iter()
+                .filter(|(id, e)| e.belongs_to(id, &base) && !live.contains(id))
+                .filter(|(id, e)| *id != agent.id || e.charter != agent.charter)
+                .collect()
+        };
+        if names.is_empty() {
+            return String::new();
+        }
+        names.sort_by(|a, b| b.1.updated.total_cmp(&a.1.updated));
+        names.truncate(8);
+        lost_name_text(&agent.id, names.iter().map(|(id, e)| (id.as_str(), e.charter.as_str())))
+    }
+
+    /// `lost_name_notice` for the agent running a huddle command.
+    pub fn lost_name_notice_for(&self, from: &FromInfo) -> String {
+        self.resolve_caller(from)
+            .map(|c| self.lost_name_notice(&c))
+            .unwrap_or_default()
     }
 
     /// Refuses a main agent's first message or subagent until it has chosen a
@@ -1167,7 +1235,12 @@ impl Hub {
         let now = if named {
             String::new()
         } else {
-            format!("\nYou are {}, the name huddle gave you.", caller.id)
+            let lost = self.lost_name_notice(caller);
+            if lost.is_empty() {
+                format!("\nYou are {}, the name huddle gave you.", caller.id)
+            } else {
+                format!("\n{lost}")
+            }
         };
         Err(HubError::refused(format!(
             "{refused}: other agents should know who they are dealing with. First {fix}{now}\nThen try again."
@@ -1217,9 +1290,18 @@ impl Hub {
             self.move_deliveries(&old_id, &new_id);
             self.move_questions(&old_id, &new_id);
         }
-        // Until an agent chooses a name, it has the default one.
-        self.remember_name(&old_id, &new_id, &old_id, &target.charter)
+        let charter = self
+            .remember_name(target, &new_id)
             .map_err(HubError::Internal)?;
+        if charter != target.charter {
+            let labels = BTreeMap::from([(LABEL_CHARTER.to_string(), charter.clone())]);
+            self.backend
+                .set_labels(&target.terminal, &labels)
+                .map_err(|e| HubError::Internal(e.to_string()))?;
+            if let Some(rec) = self.terms.write().unwrap().get_mut(&target.terminal) {
+                rec.labels.extend(labels);
+            }
+        }
         (self.log)(&format!("renamed {old_id} to {new_id}"));
         Ok(new_id)
     }
@@ -1801,10 +1883,15 @@ impl Hub {
                 .filter(|s| !s.is_empty());
             let ids: Vec<String> = batch.iter().map(|i| i.id.clone()).collect();
             let now = now_unix_f64();
-            let texts: Vec<String> = batch
+            let mut texts: Vec<String> = batch
                 .iter()
                 .map(|i| with_wait(&i.text, if i.queued > 0.0 { now - i.queued } else { 0.0 }))
                 .collect();
+            texts.extend(
+                self.agent_at(&addr)
+                    .map(|a| self.lost_name_notice(&a))
+                    .filter(|n| !n.is_empty()),
+            );
             let text = format_batch(texts, &random_hex(3));
             match self.backend.send(&addr, &text, if_status) {
                 Ok(()) => {
@@ -2332,7 +2419,8 @@ impl Hub {
             .ok_or_else(|| self.caller_error(from))?;
 
         if let Some(name) = args.name.as_deref() {
-            caller.id = self.rename_main(&caller, name)?;
+            self.rename_main(&caller, name)?;
+            caller = self.agent_at(&caller.terminal).unwrap_or(caller);
         }
         let mut updates = BTreeMap::new();
         let charter_changed = args.charter.is_some();
@@ -2463,15 +2551,39 @@ impl Hub {
                 return Ok(a);
             }
         }
-        if !scope.is_empty() {
-            Err(HubError::refused(format!(
-                "no running main agent {id:?} in this session; huddle peers lists them"
-            )))
+        let here = if scope.is_empty() { "" } else { " in this session" };
+        let maybe = self.maybe_named(id, scope);
+        let hint = if maybe.is_empty() {
+            String::new()
         } else {
-            Err(HubError::refused(format!(
-                "no running main agent {id:?}; huddle peers lists them"
-            )))
+            format!(
+                ". It may have lost that name in a restart and be here as {}: send your message there, and huddle asks along with it whether the name was theirs",
+                maybe.join(" or ")
+            )
+        };
+        Err(HubError::refused(format!(
+            "no running main agent {id:?}{here}; huddle peers lists them{hint}"
+        )))
+    }
+
+    /// The live agents without a name, in the project and with the CLI, that
+    /// the name `id` was used with.
+    fn maybe_named(&self, id: &str, scope: &str) -> Vec<String> {
+        if self.mains_path.as_os_str().is_empty() {
+            return Vec::new();
         }
+        let mains = self.list_mains_in(scope);
+        let _guard = self.mains_mu.lock().unwrap();
+        let data = read_mains_map(&self.mains_path);
+        let Some(entry) = data.get(id) else {
+            return Vec::new();
+        };
+        mains
+            .into_iter()
+            .filter(|a| !data.get(&a.id).is_some_and(|e| e.named))
+            .filter(|a| entry.belongs_to(id, &main_id(&a.project, &a.kind)))
+            .map(|a| a.id)
+            .collect()
     }
 
     fn resolve_any_in_scope(&self, id: &str, scope: &str) -> Option<AgentRecord> {
@@ -2880,6 +2992,70 @@ mod tests {
         hub.withdraw_waiting("other", "dev/a");
         hub.withdraw_waiting("dev", "dev/a");
         assert_eq!(texts(&hub), ["b done"]);
+    }
+
+    #[test]
+    fn restored_agents_take_their_own_names_back() {
+        let dir = std::env::temp_dir().join(format!("huddle-names-{}", random_hex(4)));
+        fs::create_dir_all(&dir).unwrap();
+        let mains = dir.join("mains.json");
+        let entry = |charter: &str, updated: f64, named: bool| MainMemoryEntry {
+            charter: charter.into(),
+            updated,
+            named,
+            default: if named { "proj-claude".into() } else { String::new() },
+        };
+        write_mains_map(
+            &mains,
+            &BTreeMap::from([
+                ("cto".to_string(), entry("decides", 2.0, true)),
+                ("proj-claude".to_string(), entry("an earlier agent's", 1.0, false)),
+                ("tester".to_string(), entry("tests", 3.0, true)),
+            ]),
+        )
+        .unwrap();
+        let pane = |n: usize| TermRecord {
+            backend: KIND_HC.into(),
+            address: format!("t{n}"),
+            state: "live".into(),
+            reported: true,
+            has_status: true,
+            status_app: "claude".into(),
+            status_state: "idle".into(),
+            cwd: "/nowhere/proj".into(),
+            ..Default::default()
+        };
+        let hub = Hub::new(
+            FakeBackend::new(vec![pane(1), pane(2)]),
+            mains.clone(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            PathBuf::new(),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(|_| {}),
+        );
+        hub.sync_and_adopt().unwrap();
+        let (a, b) = (hub.agent_at("t1").unwrap(), hub.agent_at("t2").unwrap());
+        assert_eq!((a.id.as_str(), a.charter.as_str()), ("proj-claude", ""));
+        assert_eq!(b.id, "proj-claude-2");
+        let notice = hub.lost_name_notice(&a);
+        assert!(notice.contains("- cto: decides") && notice.contains("- tester: tests"), "{notice}");
+
+        hub.rename_main(&a, "tester").unwrap();
+        let a = hub.agent_at("t1").unwrap();
+        assert_eq!((a.id.as_str(), a.charter.as_str()), ("tester", "tests"));
+        assert_eq!(hub.lost_name_notice(&a), "");
+        assert!(!hub.lost_name_notice(&b).contains("tester"), "a live agent has it");
+        match hub.resolve_main_in_scope("cto", "") {
+            Err(HubError::Refused(m)) => assert!(m.contains("be here as proj-claude-2"), "{m}"),
+            _ => panic!("cto has not come back yet"),
+        }
+        let kept = read_mains_map(&mains);
+        assert_eq!(kept["cto"].charter, "decides");
+        assert_eq!(kept["proj-claude"].charter, "an earlier agent's");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

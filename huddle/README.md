@@ -102,11 +102,13 @@ install need a restart.
 - **Names.** An agent starts as `<project>-<cli>`. Before it messages
   another agent or starts a subagent, it picks a name for what it is doing
   (or the one you tell it) and says what it is working on. Rename one
-  yourself with `huddle rename` or from your desktop app. The name comes back
-  the next time an agent starts in that project with that CLI.
+  yourself with `huddle rename` or from your desktop app. After a restart of
+  herdr or of its session an agent shows its first name again; the next time
+  it uses huddle or gets a message, huddle reminds it of the names used in
+  that project and it takes its own back.
 - **Responsibilities.** Tell an agent what it is in charge of. It records that
   as its charter, which other agents read before asking it for anything.
-  huddle remembers the charter for the next agent with the same name.
+  huddle keeps the charter for whoever takes that name again.
 - **Who answers.** An agent asked something by another agent answers within
   what you allowed it; destructive or outward-facing requests (deleting data,
   pushing, deploying, spending money) come back to you.
@@ -209,8 +211,8 @@ huddle reads each CLI's screen and conversation log, which can change between
 CLI versions: after an upgrade, `huddle selftest` checks your CLIs.
 
 Tested with herdr-app 0.1.20 (herdr-core 0.1.22), herdr 0.9.5, Claude Code
-2.1.353, Codex 0.179.0, Kimi Code 2.10.2, Grok 1.0.116 and Antigravity CLI
-1.6.1, on macOS.
+2.1.358, Codex 0.179.0, Kimi Code 2.10.2, Grok 1.0.116 and Antigravity CLI
+1.6.4, on macOS.
 Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only.
 
 ## Files
