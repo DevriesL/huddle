@@ -3,7 +3,7 @@
 [English](README.md)
 
 让你的 coding agent 协同工作。huddle 让你在 [herdr-app](https://herdr.dev) 或 herdr
-里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI）能
+里运行的 agent（Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、Qoder CLI、Pi）能
 互相找到、互相求助，还能把活交给任意一种 CLI 的子 agent。你还可以在桌面上的 ChatGPT
 或 Claude 里指挥它们所有人。
 
@@ -52,7 +52,7 @@ npx skills add DevriesL/huddle -g -y
   arm64）
 - [herdr-app](https://herdr.dev)，或 herdr 0.9.5 及以上
 - 至少装好并登录以下之一：Claude Code、Codex、Kimi Code、Grok、Antigravity CLI、
-  Qoder CLI（`qoder`、`qodercli` 或 `qoderclicn`）
+  Qoder CLI（`qoder`、`qodercli` 或 `qoderclicn`）、Pi
 - 可选：ChatGPT 或 Claude 桌面端，用来在那里指挥你的 agent
 
 ## 安装
@@ -173,7 +173,7 @@ huddle swarm close storage     # 结束一个 swarm 和里面的所有 agent
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
 huddle update                  # 下载并安装最新的 release
-huddle claude -C ~/code/api    # 在本 session 新开一个标签页，在那里起主 agent（或 codex、kimi、grok、agy、qodercli）
+huddle claude -C ~/code/api    # 在本 session 新开一个标签页，在那里起主 agent（或 codex、kimi、grok、agy、qodercli、pi）
 huddle selftest                # 让每个已安装的 CLI 真实地跑一遍 huddle（每个一小轮）
 huddle mcp-url                 # 给桌面应用用的地址
 huddle uninstall               # 撤销安装（--purge 会同时删掉 profile、职责和令牌）
@@ -206,6 +206,10 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 - 子 agent 的操作由它的 CLI 自己的审查机制把关：Claude Code 的 auto 模式、Codex 的自动
   审查、Grok、Qoder CLI 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会
   先问。想换一种运行方式，修改 profile 的参数即可。
+- Pi 没有审查机制，也从不询问：作为子 agent，它会不经检查地执行每一条命令。所以 huddle
+  支持你自己启动的 Pi 会话，但不附带 Pi 的子 agent profile。确实需要时，在你的
+  `agents.json` 的 `profiles` 里加上：`{"name": "pi", "kind": "pi", "args":
+  ["--tui-mode", "regular"], "after_start": [], "use": "..."}`。
 
 ## 排查问题
 
@@ -215,7 +219,7 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 
 测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.358、
 Codex 0.179.0、Kimi Code 2.10.2、Grok 1.0.116、Antigravity CLI 1.6.4，macOS。
-Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过。
+Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过，Pi 1.12.0 只在 herdr 上测试过。
 
 ## 文件
 

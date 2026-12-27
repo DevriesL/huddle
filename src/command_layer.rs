@@ -563,13 +563,14 @@ impl Hub {
             }
         }
 
-        let cli_args = adapters::launch_args(
+        let mut cli_args = adapters::launch_args(
             &profile.kind,
             &profile.args,
             &identity,
             &session_id,
             &log_path,
         );
+        cli_args.extend(adapters::trust_args(&profile.kind, trusted).iter().map(|a| a.to_string()));
         let mut argv = Vec::with_capacity(cli_args.len() + 1);
         argv.push(cli_bin.to_string_lossy().into_owned());
         argv.extend(cli_args.iter().cloned());

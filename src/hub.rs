@@ -93,6 +93,7 @@ fn map_app_word(app: &str) -> &'static str {
         "grok" | "grok-cli" => "grok",
         "antigravity" | "agy" => "agy",
         "qodercli" | "qoder-cli" | "qoder" | "qoderclicn" | "qodercn" => "qodercli",
+        "pi" => "pi",
         _ => "",
     }
 }
@@ -113,6 +114,7 @@ fn map_argv0(argv0: &str) -> &'static str {
         "grok" => "grok",
         "agy" => "agy",
         "qodercli" | "qoder" | "qoderclicn" | "qodercn" => "qodercli",
+        "pi" => "pi",
         _ => "",
     }
 }

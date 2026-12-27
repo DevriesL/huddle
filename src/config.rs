@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "qodercli"];
+pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "qodercli", "pi"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
 pub const DEFAULT_MAX_SWARMS: i64 = 4;

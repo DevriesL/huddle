@@ -36,6 +36,7 @@ fn herdr_integration_name(kind: &str) -> &'static str {
         "grok" => "grok",
         "agy" => "antigravity-cli",
         "qodercli" => "qodercli",
+        "pi" => "pi",
         _ => "",
     }
 }
@@ -1512,7 +1513,7 @@ pub fn run_install(
     if !config::KINDS.iter().any(|k| env.cli_installed(k)) {
         let _ = writeln!(
             stderr,
-            "huddle install: none of claude, codex, kimi, grok, agy or Qoder CLI (qoder, qodercli or qoderclicn) is installed; install a coding agent first."
+            "huddle install: none of claude, codex, kimi, grok, agy, pi or Qoder CLI (qoder, qodercli or qoderclicn) is installed; install a coding agent first."
         );
         return 1;
     }

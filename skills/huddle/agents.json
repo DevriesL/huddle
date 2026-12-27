@@ -26,6 +26,9 @@
     },
     "agy": {
       "args": []
+    },
+    "pi": {
+      "args": []
     }
   },
   "profiles": [

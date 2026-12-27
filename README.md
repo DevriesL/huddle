@@ -4,7 +4,7 @@
 
 Your coding agents, working together. huddle lets the agents you run in
 [herdr-app](https://herdr.dev) or herdr (Claude Code, Codex, Kimi Code, Grok,
-Antigravity CLI, Qoder CLI) find each other, ask each other for help, and
+Antigravity CLI, Qoder CLI, Pi) find each other, ask each other for help, and
 hand work to subagents on any of those CLIs. And you can direct all of them
 from ChatGPT or Claude on your desktop.
 
@@ -60,7 +60,7 @@ approve; what you send from your desktop or your own terminal counts as you.
   (x64 or arm64)
 - [herdr-app](https://herdr.dev), or herdr 0.9.5 or newer
 - At least one of: Claude Code, Codex, Kimi Code, Grok, Antigravity CLI,
-  Qoder CLI (`qoder`, `qodercli` or `qoderclicn`), installed and logged in
+  Qoder CLI (`qoder`, `qodercli` or `qoderclicn`), Pi, installed and logged in
 - Optional: ChatGPT or Claude desktop, to direct your agents from there
 
 ## Install
@@ -206,7 +206,7 @@ huddle swarm close storage     # end a swarm and every agent in it
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
 huddle update                  # download and install the latest release
-huddle claude -C ~/code/api    # start a main agent there, in a new tab in this session (or codex, kimi, grok, agy, qodercli)
+huddle claude -C ~/code/api    # start a main agent there, in a new tab in this session (or codex, kimi, grok, agy, qodercli, pi)
 huddle selftest                # drive each installed CLI through huddle for real (a short turn each)
 huddle mcp-url                 # the address for a desktop app
 huddle uninstall               # undo the install (--purge also removes profiles, charters and the token)
@@ -248,6 +248,11 @@ agents use the `huddle` command.
   auto mode, Codex's auto-review, Grok's, Qoder CLI's and Antigravity's auto
   mode. Kimi has no reviewer; it asks before sensitive actions. Change a
   profile's arguments to run it differently.
+- Pi has no reviewer and never asks: as a subagent it would run every command
+  unchecked. So huddle works with the Pi sessions you start, and comes without
+  a Pi profile for subagents. To have one anyway, add it to `profiles` in your
+  `agents.json`: `{"name": "pi", "kind": "pi", "args": ["--tui-mode",
+  "regular"], "after_start": [], "use": "..."}`.
 
 ## Troubleshooting
 
@@ -259,7 +264,8 @@ CLI versions: after an upgrade, `huddle selftest` checks your CLIs.
 Tested with herdr-app 0.1.20 (herdr-core 0.1.22), herdr 0.9.5, Claude Code
 2.1.358, Codex 0.179.0, Kimi Code 2.10.2, Grok 1.0.116 and Antigravity CLI
 1.6.4, on macOS.
-Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only.
+Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only, Pi 1.12.0 with
+herdr only.
 
 ## Files
 

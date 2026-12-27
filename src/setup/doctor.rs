@@ -17,6 +17,7 @@ const VERIFIED_VERSIONS: &[(&str, &str)] = &[
     ("kimi", "2.10.2"),
     ("grok", "1.0.116"),
     ("agy", "1.6.4"),
+    ("pi", "1.12.0"),
 ];
 
 fn verified_version(name: &str) -> &'static str {

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// - Claude: `~/.claude/projects/*/<session_id>.jsonl` (or marker scan).
 /// - Qoder CLI: `~/.qoder-cn/projects/*/<session_id>.jsonl` (China build) or
 ///   `~/.qoder/projects/*/<session_id>.jsonl` (international build), or marker scan.
+/// - Pi: `~/.pi/agent/sessions/*/*_<session_id>.jsonl` (or marker scan).
 /// - Codex/Kimi/Grok/Agy: files modified since `launched_at` whose user input contains `marker`.
 ///   For Agy, delegate conversations (`SYSTEM_MESSAGE` only, no `USER_INPUT`) never match.
 pub fn find_transcript(kind: &str, session_id: &str, marker: &str, launched_at_secs: f64) -> String {
@@ -140,7 +141,33 @@ pub fn find_transcript_in_home(
                 file_has_user_marker("agy", p, marker)
             })
         }
+        "pi" => {
+            // sessions/--<folder>--/<time>_<session id>.jsonl
+            let root = pi_agent_dir(home).join("sessions");
+            let end = if session_id.is_empty() {
+                ".jsonl".to_string()
+            } else {
+                format!("_{session_id}.jsonl")
+            };
+            let hits: Vec<PathBuf> =
+                child_dirs(&root).iter().flat_map(|d| child_files_matching(d, "", &end)).collect();
+            if !session_id.is_empty() {
+                return hits.first().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+            if marker.is_empty() {
+                return String::new();
+            }
+            find_recent_matching(hits, launched_at_secs, |p| file_has_user_marker("pi", p, marker))
+        }
         _ => String::new(),
+    }
+}
+
+/// Pi's config folder: `~/.pi/agent`, or where `PI_CODING_AGENT_DIR` puts it.
+fn pi_agent_dir(home: &Path) -> PathBuf {
+    match std::env::var_os("PI_CODING_AGENT_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => home.join(".pi").join("agent"),
     }
 }
 
@@ -246,6 +273,7 @@ pub fn last_answer(kind: &str, path: &str) -> String {
         "kimi" => kimi_turn_end(path, 0).0,
         "grok" => grok_tail(path, 0),
         "agy" => agy_tail(path, 0),
+        "pi" => pi_tail(path, 0),
         _ => String::new(),
     }
 }
@@ -265,6 +293,7 @@ pub fn answer_after(kind: &str, path: &str, offset: i64, prev_text: &str) -> (St
         "codex" => codex_tail(&eff, offset),
         "grok" => grok_tail(&eff, offset),
         "agy" => agy_tail(&eff, offset),
+        "pi" => pi_tail(&eff, offset),
         _ => String::new(),
     };
     if !text.is_empty() && (offset > 0 || text != prev_text) {
@@ -393,6 +422,13 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
                     .get("content")
                     .is_some_and(|c| extract_text_content(c).contains(marker))
         }
+        "pi" => {
+            let Some(Value::Object(msg)) = root.get("message") else {
+                return false;
+            };
+            obj_str(msg, "role").as_deref() == Some("user")
+                && msg.get("content").is_some_and(|c| extract_text_content(c).contains(marker))
+        }
         "agy" => {
             // Only USER_INPUT matches; delegate conversations start with SYSTEM_MESSAGE.
             row_type == "USER_INPUT"
@@ -405,16 +441,16 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
 }
 
 /// How many tokens the last request of this conversation held, where the CLI's
-/// record says so (Claude Code and Codex).
+/// record says so (Claude Code, Codex and Pi).
 pub fn context_tokens(kind: &str, path: &str) -> Option<i64> {
     const TAIL: i64 = 512 * 1024;
     let mut last = None;
-    if path.is_empty() || !matches!(kind, "claude" | "codex") {
+    if path.is_empty() || !matches!(kind, "claude" | "codex" | "pi") {
         return None;
     }
     let from = (file_size(kind, path) - TAIL).max(0);
     for_each_jsonl_line(Path::new(path), from, |line, _| {
-        if !line.contains("input_tokens") {
+        if !line.contains("input_tokens") && !line.contains("cacheRead") {
             return true;
         }
         let Ok(Value::Object(root)) = json::from_str::<Value>(line) else {
@@ -437,6 +473,9 @@ pub fn context_tokens(kind: &str, path: &str) -> Option<i64> {
                     + n(u, "cache_read_input_tokens")
                     + n(u, "cache_creation_input_tokens")
             })
+        } else if kind == "pi" {
+            dig(&["message", "usage"])
+                .map(|u| n(u, "input") + n(u, "cacheRead") + n(u, "cacheWrite"))
         } else {
             dig(&["payload", "info", "last_token_usage"]).map(|u| n(u, "input_tokens"))
         };
@@ -581,6 +620,35 @@ fn grok_tail(path: &str, offset: i64) -> String {
     last
 }
 
+/// The answer a turn of Pi ended with. A text next to a tool call is not one; when
+/// the model call failed, Pi's own error is.
+fn pi_tail(path: &str, offset: i64) -> String {
+    let mut last = String::new();
+    for_each_jsonl_line(Path::new(path), offset, |line, _| {
+        let Ok(Value::Object(root)) = json::from_str::<Value>(line) else {
+            return true;
+        };
+        let Some(Value::Object(msg)) = root.get("message") else {
+            return true;
+        };
+        if obj_str(msg, "role").as_deref() != Some("assistant") {
+            return true;
+        }
+        let text = msg.get("content").map(extract_text_content).unwrap_or_default();
+        match obj_str(msg, "stopReason").as_deref() {
+            Some("error") => {
+                let why = obj_str(msg, "errorMessage").unwrap_or_default();
+                last = format!("{text}\nPi's model call failed: {why}").trim().to_string();
+            }
+            Some("toolUse" | "pending" | "deferred") => {}
+            _ if !text.trim().is_empty() => last = text,
+            _ => {}
+        }
+        true
+    });
+    last
+}
+
 fn agy_tail(path: &str, offset: i64) -> String {
     let eff = effective_transcript_path("agy", path);
     let mut last = String::new();
@@ -636,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn transcript_discovery_and_parsers_for_all_6_clis() {
+    fn transcript_discovery_and_parsers_for_all_clis() {
         let home = std::env::temp_dir().join(format!("huddle-tr-test-{}", random_hex(4)));
         let now = now_unix_f64();
         let marker = "[huddle] subagent test of api-claude (m-deadbeef)";
@@ -720,6 +788,23 @@ mod tests {
         assert_eq!(Path::new(&got), main_file);
         let (ans, ok, _) = answer_after("agy", &got, 0, "");
         assert!(ok && ans == "AGY-FINAL");
+
+        // Pi (by session id): the text beside a tool call is not the answer.
+        let pi_file = home.join(".pi/agent/sessions/--proj--/2026-12-27T22-22-47-082Z_pi-1.jsonl");
+        let row = |stop: &str, text: &str, more: &str| {
+            format!(
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}],\"stopReason\":\"{stop}\",\"usage\":{{\"input\":64,\"cacheRead\":2304,\"cacheWrite\":0}}{more}}}}}\n"
+            )
+        };
+        let done = row("stop", "PI-ANS", "") + &row("toolUse", "let me look", "");
+        must_write(&pi_file, &done);
+        let got = find_transcript_in_home(&home, "pi", "pi-1", "", now);
+        assert_eq!(Path::new(&got), pi_file);
+        assert_eq!(last_answer("pi", &got), "PI-ANS");
+        assert_eq!(context_tokens("pi", &got), Some(2368));
+        must_write(&pi_file, &(done.clone() + &row("error", "", ",\"errorMessage\":\"401 no key\"")));
+        let (ans, ok, _) = answer_after("pi", &got, done.len() as i64, "PI-ANS");
+        assert!(ok && ans == "Pi's model call failed: 401 no key", "{ans}");
 
         // 6. Qoder CLI (by session UUID or a user marker).
         let qoder_file = home.join(".qoder/projects/proj/qoder-uuid-1.jsonl");

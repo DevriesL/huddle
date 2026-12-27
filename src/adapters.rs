@@ -15,7 +15,23 @@ pub fn instructions_flag(kind: &str) -> bool {
 /// CLIs that accept a caller-chosen session id (`--session-id <uuid>`), so huddle
 /// can find their transcript by id instead of scanning for a prompt marker.
 pub fn uses_session_id(kind: &str) -> bool {
-    matches!(kind, "claude" | "qodercli")
+    matches!(kind, "claude" | "qodercli" | "pi")
+}
+
+/// What a CLI is started with when the folder belongs to the agent starting it.
+/// Pi saves an answer to its trust dialog for good; this holds for one run.
+pub fn trust_args(kind: &str, trusted: bool) -> &'static [&'static str] {
+    if kind == "pi" && trusted {
+        &["--approve"]
+    } else {
+        &[]
+    }
+}
+
+/// Whether a starting CLI shows a dialog although its status says it is idle, as
+/// Pi's does. A prompt typed now would answer the dialog.
+pub fn startup_dialog(kind: &str, screen: &str) -> bool {
+    kind == "pi" && screen.contains("Trust project folder?")
 }
 
 pub fn needs_marker(kind: &str) -> bool {
@@ -38,7 +54,7 @@ pub fn launch_args(
     log_path: &str,
 ) -> Vec<String> {
     match kind {
-        "claude" | "qodercli" => {
+        "claude" | "qodercli" | "pi" => {
             let mut args = base.to_vec();
             if !session_id.is_empty() {
                 args.push("--session-id".into());

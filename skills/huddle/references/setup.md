@@ -12,7 +12,7 @@ in.
 `SKILL.md`). Check which programs are available.
 
 ```powershell
-Get-Command herdr,hc,claude,codex,kimi,grok,agy,qoder,qodercli,qoderclicn -ErrorAction SilentlyContinue
+Get-Command herdr,hc,claude,codex,kimi,grok,agy,qoder,qodercli,qoderclicn,pi -ErrorAction SilentlyContinue
 ```
 
 **macOS or Linux**
@@ -21,7 +21,7 @@ Get-Command herdr,hc,claude,codex,kimi,grok,agy,qoder,qodercli,qoderclicn -Error
 uname -sm                     # Darwin arm64, or Linux x86_64/aarch64
 hc --version                  # herdr-app's terminal core, if herdr-app is installed
 herdr --version               # herdr, if installed (0.9.5 or newer)
-command -v claude codex kimi grok agy qoder qodercli qoderclicn   # the coding agents installed
+command -v claude codex kimi grok agy qoder qodercli qoderclicn pi   # the coding agents installed
 ```
 
 - **Platform**: huddle runs on Windows x64, macOS on Apple silicon and Linux (x64, arm64).
@@ -33,8 +33,8 @@ command -v claude codex kimi grok agy qoder qodercli qoderclicn   # the coding a
   them. If neither is installed, point your user to https://herdr.dev for
   herdr-app.
 - **Coding agents**: huddle works with Claude Code (`claude`), Codex
-  (`codex`), Kimi Code (`kimi`), Grok (`grok`), Antigravity CLI (`agy`) and
-  Qoder CLI (`qoder`, `qodercli`, or `qoderclicn` for the China build).
+  (`codex`), Kimi Code (`kimi`), Grok (`grok`), Antigravity CLI (`agy`), Qoder
+  CLI (`qoder`, `qodercli`, or `qoderclicn` for the China build) and Pi (`pi`).
   One is enough; each needs to be installed and logged in by your user.
 
 ## 2. Install

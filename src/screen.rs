@@ -12,6 +12,15 @@ pub fn input_empty(screen_ansi: &str) -> bool {
     let start = rows.len().saturating_sub(20);
     let tail = &rows[start..];
 
+    // Pi's input box has no prompt sign: it is what stands between two rules, so
+    // with nothing in it they are next to each other here.
+    if let Some(i) = (1..tail.len()).rev().find(|&i| is_rule(tail[i])) {
+        if is_rule(tail[i - 1]) {
+            let below: Vec<String> = tail[i + 1..].iter().map(|r| strip_sgr(r)).collect();
+            return !has_dialog_footer(&below.join(" "));
+        }
+    }
+
     for i in (0..tail.len()).rev() {
         let plain = strip_sgr(tail[i]);
         if is_prompt_line(&plain) {
@@ -60,6 +69,12 @@ fn is_prompt_line(plain: &str) -> bool {
         None => true,
         Some(c) => c.is_whitespace() || c == '\u{00a0}',
     }
+}
+
+fn is_rule(row: &str) -> bool {
+    let plain = strip_sgr(row);
+    let plain = plain.trim();
+    plain.chars().count() >= 10 && plain.chars().all(|c| c == '─')
 }
 
 fn has_dialog_footer(below: &str) -> bool {
@@ -189,6 +204,12 @@ mod tests {
             "  ← for agents · ? for shortcuts                ⚠ 6 warnings · f2 to view\n"
         );
         assert!(input_empty(codex_alt));
+
+        // Pi: an input box between two rules, with no prompt sign.
+        let rule = "\x1b[38;5;5m────────────────────\x1b[0m\n";
+        let foot = "\n~/project\n0.2%/1.0M (auto)    model • high\n";
+        assert!(input_empty(&format!("> quoted\n\n{rule}\x1b[7m \x1b[0m\n{rule}{foot}")));
+        assert!(!input_empty(&format!("answer\n{rule}a draft\n{rule}{foot}")));
 
         assert!(!input_empty("output\n» a draft in Codex\n"));
         assert!(!input_empty("output\n❯ draft text user is typing\n"));
