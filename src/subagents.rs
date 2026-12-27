@@ -33,6 +33,12 @@ pub const EXIT_TIMEOUT: i64 = 124;
 /// How long a starting CLI may go without reporting any status.
 const NO_STATUS_LIMIT: Duration = Duration::from_secs(60);
 
+/// How often huddle looks whether a CLI ended without its pane closing. It must
+/// see that twice in a row.
+pub(crate) const CLI_ENDED_EVERY: Duration = Duration::from_secs(8);
+/// How long a herdr session may be down before the agents in it count as gone.
+pub(crate) const SESSION_DOWN: Duration = Duration::from_secs(20);
+
 const SUB_NAME_PATTERN: &str = "^[a-z][a-z0-9-]{0,23}$";
 
 pub fn is_valid_sub_name(name: &str) -> bool {
@@ -60,13 +66,13 @@ pub fn main_identity(agent_id: &str, cwd: &str) -> String {
 
 pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str) -> String {
     format!(
-        "You are '{}', a huddle subagent working for '{}' in {}. Each turn, your final \
-         message is handed back to it verbatim, so end every turn with the complete answer or report it needs. \
-         You cannot ask your user anything and you cannot reach other agents; if something blocks you, explain it \
-         in your final message.",
+        "You are '{}', a huddle subagent working for '{}' in {cwd}. When a turn that it started ends, your final \
+         message is handed back to it verbatim, so end the turn with the complete answer or report it needs. \
+         You cannot ask your user anything; if something blocks you, explain it in your final message. You can \
+         start agents yourself with huddle; they and you then form a swarm and can talk to each other. The huddle \
+         skill explains how. A message that begins with [huddle] comes through huddle.",
         short_name(sub_id),
-        parent,
-        cwd
+        short_name(parent),
     )
 }
 
@@ -81,7 +87,8 @@ pub fn hc_name(agent_id: &str, tier: &str) -> String {
     format!("{}-{sum}", trim_cap(&base, 23))
 }
 
-pub fn build_managed_agent_env() -> BTreeMap<String, String> {
+/// What a managed agent's pane gets. `cli_dir` is where its CLI was found.
+pub fn build_managed_agent_env(cli_dir: Option<&Path>) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for key in [
         "HUDDLE_CONFIG",
@@ -103,8 +110,14 @@ pub fn build_managed_agent_env() -> BTreeMap<String, String> {
         if let Some(exe_dir) = exe.parent() {
             let cur_path = env::var_os("PATH").unwrap_or_default();
             let mut parts: Vec<PathBuf> = env::split_paths(&cur_path).collect();
+            let known = parts.len();
             if parts.first().map(PathBuf::as_path) != Some(exe_dir) {
                 parts.insert(0, exe_dir.to_path_buf());
+            }
+            if let Some(dir) = cli_dir.filter(|d| !parts.iter().any(|p| p == d)) {
+                parts.push(dir.to_path_buf());
+            }
+            if parts.len() > known {
                 if let Ok(joined) = env::join_paths(parts) {
                     if let Some(s) = joined.to_str() {
                         out.insert("PATH".to_string(), s.to_string());
@@ -288,20 +301,20 @@ fn opt_non_empty(s: String) -> Option<String> {
     }
 }
 
-struct TurnWaiter {
+pub(crate) struct TurnWaiter {
     slot: Mutex<Option<TurnOutcome>>,
     cvar: Condvar,
 }
 
 impl TurnWaiter {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             slot: Mutex::new(None),
             cvar: Condvar::new(),
         })
     }
 
-    fn deliver(&self, out: TurnOutcome) {
+    pub(crate) fn deliver(&self, out: TurnOutcome) {
         if let Ok(mut s) = self.slot.lock() {
             if s.is_none() {
                 *s = Some(out);
@@ -393,7 +406,15 @@ impl ActiveTurn {
             }
             std::mem::take(&mut st.waiters)
         };
-        let out = TurnOutcome {
+        let out = self.blocked_outcome(screen);
+        for w in waiters {
+            w.deliver(out.clone());
+        }
+        true
+    }
+
+    fn blocked_outcome(&self, screen: String) -> TurnOutcome {
+        TurnOutcome {
             id: self.sub_id.clone(),
             name: self.name.clone(),
             turn: self.turn_n,
@@ -403,30 +424,42 @@ impl ActiveTurn {
             text: None,
             screen: opt_non_empty(screen),
             exit_code: EXIT_BLOCKED,
-        };
-        for w in waiters {
-            w.deliver(out.clone());
         }
-        true
     }
 
     fn finish(&self, out: TurnOutcome) -> bool {
-        let (had_waiters, waiters) = {
-            let mut st = self.state.lock().unwrap();
-            st.finished = true;
-            st.final_outcome = Some(out.clone());
-            let had = !st.waiters.is_empty();
-            let ws = std::mem::take(&mut st.waiters);
-            (had, ws)
-        };
-        for w in waiters {
+        let waiters = self.finish_silently(out.clone());
+        for w in &waiters {
             w.deliver(out.clone());
         }
-        had_waiters
+        !waiters.is_empty()
+    }
+
+    /// Marks the turn as finished and returns who waits for it, still waiting.
+    fn finish_silently(&self, out: TurnOutcome) -> Vec<Arc<TurnWaiter>> {
+        let mut st = self.state.lock().unwrap();
+        st.finished = true;
+        st.final_outcome = Some(out);
+        std::mem::take(&mut st.waiters)
     }
 }
 
+/// What became of an attempt to start a turn with messages.
+pub(crate) enum Woken {
+    /// It runs; these messages went into it.
+    Started(Vec<String>),
+    /// Not now: another turn runs, or nothing waits any more.
+    Busy,
+    Exited,
+    Cancelled,
+    Failed(String),
+}
+
+/// `TurnRecord::origin` of a turn that messages started.
+const ORIGIN_MESSAGE: &str = "message";
+
 struct SpawnParams {
+    description: String,
     backend_kind: String,
     session: String,
     workspace_id: String,
@@ -479,9 +512,6 @@ impl Hub {
                 "subagents belong to an agent; run huddle spawn from inside a huddle agent",
             )
         })?;
-        if caller.tier != "main" {
-            return Err(HubError::refused("subagents cannot start their own"));
-        }
         self.require_introduction(&caller, "not started")?;
 
         let cfg = config::load().map_err(HubError::Internal)?;
@@ -504,31 +534,56 @@ impl Hub {
             )));
         }
 
-        let all_subs = self.list_subs_in("", "");
-        let mut own_count: i64 = 0;
-        let sub_id = format!("{}/{}", caller.id, args.name);
-        for s in &all_subs {
-            if s.parent == caller.id {
-                own_count += 1;
+        if args.name == "main" {
+            return Err(HubError::refused(
+                "\"main\" means the main agent; choose another name",
+            ));
+        }
+
+        // One spawn at a time from here until its turn is recorded: two at once
+        // must not take one name, pass a limit, or form two swarms.
+        let one_at_a_time = self.spawning.lock().unwrap();
+        let mut all_subs = self.list_subs_in("", "");
+        for at in self.active_turns.lock().unwrap().values() {
+            if !at.is_finished() && !all_subs.iter().any(|s| s.id == at.sub_id) {
+                all_subs.push(AgentRecord {
+                    id: at.sub_id.clone(),
+                    parent: at.parent.clone(),
+                    ..Default::default()
+                });
             }
-            if s.id == sub_id {
-                return Err(HubError::refused(format!(
+        }
+        // Every agent below a main agent carries its name, whoever started it.
+        let sub_id = format!("{}/{}", main_of(&caller.id), args.name);
+        if let Some(s) = all_subs.iter().find(|s| s.id == sub_id) {
+            return Err(HubError::refused(if s.parent == caller.id {
+                format!(
                     "subagent {:?} exists; continue it with huddle send {}",
                     args.name, args.name
+                )
+            } else {
+                format!("there is an agent {:?} already; choose another name", args.name)
+            }));
+        }
+        let wanted = args.swarm.as_deref().unwrap_or("").trim();
+        if caller.tier == "main" && wanted.is_empty() {
+            let in_swarms = self.swarm_agents(None);
+            let plain = all_subs.iter().filter(|s| !in_swarms.contains(&s.id));
+            let (own, all) = plain.fold((0, 0), |(own, all), s| {
+                (own + (s.parent == caller.id) as i64, all + 1)
+            });
+            if own >= cfg.limits.max_children {
+                return Err(HubError::refused(format!(
+                    "you already have {} live subagents; close one first",
+                    cfg.limits.max_children
                 )));
             }
-        }
-        if own_count >= cfg.limits.max_children {
-            return Err(HubError::refused(format!(
-                "you already have {} live subagents; close one first",
-                cfg.limits.max_children
-            )));
-        }
-        if cfg.limits.max_subagents > 0 && all_subs.len() as i64 >= cfg.limits.max_subagents {
-            return Err(HubError::refused(format!(
-                "{} subagents are live across huddle; close one first",
-                cfg.limits.max_subagents
-            )));
+            if cfg.limits.max_subagents > 0 && all >= cfg.limits.max_subagents {
+                return Err(HubError::refused(format!(
+                    "{} subagents are live across huddle; close one first",
+                    cfg.limits.max_subagents
+                )));
+            }
         }
 
         let mut cwd = caller.cwd.clone();
@@ -554,6 +609,14 @@ impl Hub {
         if let Ok(real) = fs::canonicalize(&cwd) {
             cwd = real.to_string_lossy().into_owned();
         }
+
+        // From here on nothing is refused for its arguments.
+        let swarm = self.swarm_for_spawn(&caller, wanted)?;
+        let seat = match swarm {
+            Some(ref s) => Some(self.take_seat(s, &sub_id, &caller.id)?),
+            None => None,
+        };
+        let session_of_swarm = seat;
 
         let trusted = is_folder_owned_by_parent(&cwd, &caller.cwd, &caller.project);
         let desc = args
@@ -594,16 +657,28 @@ impl Hub {
         argv.push(cli_bin.to_string_lossy().into_owned());
         argv.extend(cli_args.iter().cloned());
 
-        let (parent_backend, parent_session, parent_workspace, parent_raw_pane) = {
+        // Where its pane opens, and the pane it closes with: a swarm's agents run
+        // in the swarm's own session and outlive whoever started them.
+        let (backend_kind, session, workspace, parent_pane) = {
             let terms = self.terms.read().unwrap();
-            match terms.get(&caller.terminal) {
-                Some(r) => (
+            match (&session_of_swarm, terms.get(&caller.terminal)) {
+                (Some(session), _) => (
+                    KIND_HERDR.to_string(),
+                    session.clone(),
+                    terms
+                        .values()
+                        .find(|r| r.backend_kind() == KIND_HERDR && r.session == *session)
+                        .map(|r| r.workspace_id.clone())
+                        .unwrap_or_default(),
+                    String::new(),
+                ),
+                (None, Some(r)) => (
                     r.backend_kind().to_string(),
                     r.session.clone(),
                     r.workspace_id.clone(),
                     r.local_address().to_string(),
                 ),
-                None => (
+                (None, None) => (
                     caller.backend.clone(),
                     caller.session.clone(),
                     String::new(),
@@ -620,18 +695,20 @@ impl Hub {
         labels.insert(LABEL_KIND.to_string(), profile.kind.clone());
         labels.insert(LABEL_PROFILE.to_string(), profile.name.clone());
         labels.insert(LABEL_PROJECT.to_string(), caller.project.clone());
-        labels.insert(LABEL_DESCRIPTION.to_string(), desc);
+        labels.insert(LABEL_DESCRIPTION.to_string(), desc.clone());
         labels.insert(LABEL_DOING.to_string(), String::new());
-        if parent_backend == KIND_HERDR {
-            labels.insert(LABEL_PARENT_PANE.to_string(), parent_raw_pane);
+        if backend_kind == KIND_HERDR {
+            if !parent_pane.is_empty() {
+                labels.insert(LABEL_PARENT_PANE.to_string(), parent_pane);
+            }
             labels.insert(LABEL_HERDR_AGENT.to_string(), hc_nm.clone());
             labels.insert(LABEL_MANAGED.to_string(), "1".to_string());
         }
 
-        let mut sub_env = build_managed_agent_env();
+        let mut sub_env = build_managed_agent_env(cli_bin.parent());
         sub_env.insert("HUDDLE_ID".to_string(), sub_id.clone());
-        if parent_backend == KIND_HERDR && !parent_session.is_empty() {
-            sub_env.insert("HUDDLE_HERDR_SESSION".to_string(), parent_session.clone());
+        if backend_kind == KIND_HERDR && !session.is_empty() {
+            sub_env.insert("HUDDLE_HERDR_SESSION".to_string(), session.clone());
         }
 
         let launched_at = now_unix_f64();
@@ -658,7 +735,10 @@ impl Hub {
             mark_offset: None,
             mark_text: None,
         };
-        self.save_turn(&sub_id, &tr).map_err(HubError::Internal)?;
+        if let Err(e) = self.save_turn(&sub_id, &tr) {
+            self.leave_swarm(&sub_id, "did not start");
+            return Err(HubError::Internal(e));
+        }
 
         let at = ActiveTurn::new(
             sub_id.clone(),
@@ -681,13 +761,15 @@ impl Hub {
             let mut turns = self.active_turns.lock().unwrap();
             turns.insert(sub_id.clone(), Arc::clone(&at));
         }
+        drop(one_at_a_time);
 
         let hub = Arc::clone(self);
         let at_bg = Arc::clone(&at);
         let sp = SpawnParams {
-            backend_kind: parent_backend,
-            session: parent_session,
-            workspace_id: parent_workspace,
+            description: desc,
+            backend_kind,
+            session,
+            workspace_id: workspace,
             tab_label: format!("↳ {}", args.name),
             caller_term: caller.terminal,
             hc_name: hc_nm,
@@ -714,7 +796,7 @@ impl Hub {
                 turn: 1,
                 status: "queued".to_string(),
                 took: None,
-                note: None,
+                note: swarm.map(|s| format!("It is in swarm {s}.")),
                 text: None,
                 screen: None,
                 exit_code: EXIT_DONE,
@@ -755,6 +837,7 @@ impl Hub {
         let rec = match self.backend.run(&opts) {
             Ok(r) => r,
             Err(e) => {
+                self.leave_swarm(&at.sub_id, "did not start");
                 self.complete_turn(
                     &at,
                     sp.turn,
@@ -793,6 +876,7 @@ impl Hub {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
+            self.leave_swarm(&at.sub_id, "did not start");
             let _ = self.kill_and_remove(&addr);
             self.terms.write().unwrap().remove(&addr);
             self.complete_turn(
@@ -813,11 +897,19 @@ impl Hub {
             }
         }
 
+        let prompt = match self.seat_taken(&at.sub_id, &addr, &sp.description) {
+            Some(welcome) => format!(
+                "{welcome}\n\nYour task, from {}:\n\n{}",
+                short_name(&at.parent),
+                sp.prompt
+            ),
+            None => sp.prompt.clone(),
+        };
         let msg = adapters::first_message(
             &sp.profile.kind,
             &sp.identity,
             &sp.marker_line,
-            &sp.prompt,
+            &prompt,
             &sp.profile.after_start,
         );
         let tr = match self.send_sub_prompt(&at.sub_id, &addr, sp.turn.clone(), &msg) {
@@ -1132,10 +1224,32 @@ impl Hub {
         let mut blocked_since: Option<Instant> = None;
         let mut blocked_reported = false;
         let launched_at = tr.launched_at_val();
+        let mut looked = Instant::now();
+        let mut shell_seen = false;
+        let mut down_since: Option<Instant> = None;
 
         loop {
             if self.stop.load(Ordering::Relaxed) {
                 return;
+            }
+
+            // A CLI that ends leaves its pane open with the last status it had.
+            if looked.elapsed() > CLI_ENDED_EVERY {
+                looked = Instant::now();
+                let addr = at.addr_str();
+                let ended = self.backend.cli_ended(&addr);
+                if ended && shell_seen {
+                    let screen = self.backend.read(&addr, 0).unwrap_or_default();
+                    // Nobody looks at a swarm's panes, and a message typed into
+                    // this one would reach the shell.
+                    if self.swarm_of(&at.sub_id).is_some() && self.kill_and_remove(&addr).is_ok() {
+                        self.terms.write().unwrap().remove(&addr);
+                    }
+                    let note = format!("The CLI exited:\n{}", adapters::excerpt(&screen, 8));
+                    self.complete_turn(at, tr, "exited", "", &note);
+                    return;
+                }
+                shell_seen = ended;
             }
 
             if let Some(saved) = self.load_turn(&at.sub_id) {
@@ -1157,7 +1271,10 @@ impl Hub {
                     if self.stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    if e.is_not_found() || e.is_finished() {
+                    // A session that does not answer may only be busy for a moment.
+                    let down = e.is_server_not_running()
+                        && down_since.get_or_insert_with(Instant::now).elapsed() > SESSION_DOWN;
+                    if down || e.is_not_found() || e.is_finished() {
                         self.complete_turn(at, tr, "exited", "", "The CLI exited.");
                         return;
                     }
@@ -1168,6 +1285,7 @@ impl Hub {
                 }
             };
 
+            down_since = None;
             if !rec.state.is_empty() && rec.state != "live" {
                 self.complete_turn(at, tr, "exited", "", "The CLI exited.");
                 return;
@@ -1354,21 +1472,74 @@ impl Hub {
             exit_code: exit_code_for_status(status),
         };
 
-        let had_waiters = at.finish(out);
+        let failed = matches!(status, "error" | "exited");
+        let from_message = tr.origin.as_deref() == Some(ORIGIN_MESSAGE);
+        let (heard, how) = if !failed && self.is_direct(&at.sub_id) {
+            // The main agent hears of it once the whole swarm is quiet.
+            let waiters = at.finish_silently(out);
+            let n = waiters.len();
+            self.hold_result(&at.sub_id, waiters);
+            (true, format!("held, waiters={n}"))
+        } else {
+            let had_waiters = at.finish(out);
+            // Nobody asked for a turn that messages started.
+            (had_waiters || (from_message && !failed), format!("waiters={had_waiters}"))
+        };
         (self.log)(&format!(
-            "subagent turn ended id={} turn={} status={status} took={took} waiters={had_waiters}",
+            "subagent turn ended id={} turn={} status={status} took={took} {how}",
             at.sub_id, tr.n
         ));
-        if !had_waiters {
+        if !heard {
             self.notify_parent_turn_done(at, &tr, text);
         }
     }
 
-    fn notify_parent_turn_done(self: &Arc<Self>, at: &ActiveTurn, tr: &TurnRecord, text: &str) {
-        if at.parent.is_empty() {
-            return;
+    pub(crate) fn has_active_turn(&self, sub_id: &str) -> bool {
+        let turns = self.active_turns.lock().unwrap();
+        turns.get(sub_id).is_some_and(|at| !at.is_finished())
+    }
+
+    /// How the last turn of `sub_id` ended. A CLI may go on by itself, as Claude
+    /// Code does when a background command ends: what it said since then becomes
+    /// the turn's final message.
+    pub(crate) fn latest_outcome(&self, sub_id: &str) -> TurnOutcome {
+        let _turn_end = self.result_mu.lock().unwrap();
+        let mut tr = self.load_turn(sub_id).unwrap_or_default();
+        if tr.status == "done" && tr.mark_offset_val() > 0 {
+            let kind = tr.kind.clone().unwrap_or_default();
+            let (text, found, next) = transcript::answer_after(
+                &kind,
+                tr.transcript_path_str(),
+                tr.mark_offset_val(),
+                tr.mark_text_str(),
+            );
+            let result = tr.result.clone().unwrap_or_default();
+            if found && !result.is_empty() {
+                if let Err(e) = atomic_write_private(Path::new(&result), text.as_bytes()) {
+                    (self.log)(&format!("save the result of {sub_id} failed: {e}"));
+                }
+                tr.mark_offset = Some(next);
+                tr.mark_text = Some(text);
+                tr.note = None;
+                let _ = self.save_turn(sub_id, &tr);
+            }
         }
-        let parent_addr = self.current_addr_for_target(&at.parent, "");
+        self.outcome_from_turn(&idle_turn(sub_id, &tr), &tr)
+    }
+
+    /// Whoever started the turn, or the agent's parent now if that one is gone.
+    fn hears_of(&self, at: &ActiveTurn) -> (String, String) {
+        for id in [at.parent.clone(), self.parent_now(&at.sub_id, &at.parent)] {
+            let addr = self.current_addr_for_target(&id, "");
+            if !id.is_empty() && !addr.is_empty() {
+                return (id, addr);
+            }
+        }
+        Default::default()
+    }
+
+    fn notify_parent_turn_done(self: &Arc<Self>, at: &ActiveTurn, tr: &TurnRecord, text: &str) {
+        let (parent, parent_addr) = self.hears_of(at);
         if parent_addr.is_empty() {
             return;
         }
@@ -1391,19 +1562,21 @@ impl Hub {
         } else {
             format!("{head} Its final message:\n\n{text}")
         };
-        if let Err(e) = self.enqueue_sub_notice(&at.parent, &parent_addr, &at.sub_id, &msg) {
-            (self.log)(&format!(
-                "enqueue subagent notice to {} failed: {e}",
-                at.parent
-            ));
+        if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, &msg) {
+            (self.log)(&format!("enqueue subagent notice to {parent} failed: {e}"));
         }
     }
 
     fn notify_parent_blocked(self: &Arc<Self>, at: &ActiveTurn, screen: &str) {
-        if at.parent.is_empty() {
+        let held = self.take_held(&at.sub_id);
+        if !held.is_empty() {
+            // It waits for this agent in a command, where no message reaches it.
+            for w in held {
+                w.deliver(at.blocked_outcome(screen.to_string()));
+            }
             return;
         }
-        let parent_addr = self.current_addr_for_target(&at.parent, "");
+        let (parent, parent_addr) = self.hears_of(at);
         if parent_addr.is_empty() {
             return;
         }
@@ -1411,11 +1584,8 @@ impl Hub {
             "[huddle] subagent {} is blocked at a dialog:\n{screen}\n\nAnswer with huddle answer {} <keys>, or huddle stop / huddle close.",
             at.name, at.name
         );
-        if let Err(e) = self.enqueue_sub_notice(&at.parent, &parent_addr, &at.sub_id, &msg) {
-            (self.log)(&format!(
-                "enqueue subagent blocked notice to {} failed: {e}",
-                at.parent
-            ));
+        if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, &msg) {
+            (self.log)(&format!("enqueue subagent blocked notice to {parent} failed: {e}"));
         }
     }
 
@@ -1470,6 +1640,7 @@ impl Hub {
         };
 
         at.remove_waiter(&waiter);
+        self.drop_held(&waiter);
         result
     }
 
@@ -1493,104 +1664,19 @@ impl Hub {
     ) -> Result<TurnOutcome, HubError> {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let sub = self.resolve_sub_for_from(from, &args.name)?;
-
-        let (at, tr, waiter) = {
-            let mut turns = self.active_turns.lock().unwrap();
-            if let Some(active) = turns.get(&sub.id) {
-                if !active.is_finished() {
-                    return Err(HubError::refused(format!(
-                        "{} is still on turn {}; add to it with huddle steer, wait with huddle wait, or interrupt with huddle stop",
-                        short_name(&sub.id),
-                        active.turn_n
-                    )));
-                }
-            }
-            let prev = self.load_turn(&sub.id);
-            if let Some(ref p) = prev {
-                if !p.is_terminal() {
-                    return Err(HubError::refused(format!(
-                        "{} is still on turn {} ({}); add to it with huddle steer, wait with huddle wait, or interrupt with huddle stop",
-                        short_name(&sub.id),
-                        p.n,
-                        p.status
-                    )));
-                }
-            }
-
-            let mut next_n = 1;
-            let mut transcript_path = String::new();
-            let mut session_id = String::new();
-            let mut marker = String::new();
-            let mut launched_at = 0.0;
-            let mut mark_offset = 0;
-            let mut mark_text = String::new();
-            if let Some(p) = prev {
-                next_n = p.n + 1;
-                transcript_path = p.transcript_path.unwrap_or_default();
-                session_id = p.session_id.unwrap_or_default();
-                marker = p.marker.unwrap_or_default();
-                launched_at = p.launched_at.unwrap_or(0.0);
-                if !transcript_path.is_empty() {
-                    mark_offset = transcript::file_size(&sub.kind, &transcript_path);
-                    mark_text = transcript::last_answer(&sub.kind, &transcript_path);
-                }
-            }
-
-            let tr = TurnRecord {
-                sub_id: Some(sub.id.clone()),
-                addr: Some(sub.terminal.clone()),
-                parent: Some(sub.parent.clone()),
-                profile: Some(sub.profile.clone()),
-                kind: Some(sub.kind.clone()),
-                n: next_n,
-                status: "sending".to_string(),
-                started: now_unix_f64(),
-                ended: None,
-                origin: Some("send".to_string()),
-                note: None,
-                result: None,
-                stop_requested: None,
-                base_turn: 0,
-                started_from_error: None,
-                transcript_path: opt_non_empty(transcript_path),
-                session_id: opt_non_empty(session_id),
-                marker: opt_non_empty(marker),
-                launched_at: if launched_at != 0.0 {
-                    Some(launched_at)
-                } else {
-                    None
-                },
-                mark_offset: if mark_offset > 0 {
-                    Some(mark_offset)
-                } else {
-                    None
-                },
-                mark_text: opt_non_empty(mark_text),
-            };
-            self.save_turn(&sub.id, &tr).map_err(HubError::Internal)?;
-
-            let at = ActiveTurn::new(
-                sub.id.clone(),
-                short_name(&sub.id).to_string(),
-                sub.parent.clone(),
-                sub.profile.clone(),
-                sub.kind.clone(),
-                sub.terminal.clone(),
-                next_n,
-            );
-            let no_wait = args.no_wait.unwrap_or(false);
-            let waiter = if !no_wait {
-                at.add_waiter().ok()
-            } else {
-                None
-            };
-            turns.insert(sub.id.clone(), Arc::clone(&at));
-            (at, tr, waiter)
-        };
+        let starter = self.resolve_caller(from).map(|c| c.id).unwrap_or_default();
+        let (at, tr, _) = self.begin_turn(&sub, "send", &starter)?;
+        let no_wait = args.no_wait.unwrap_or(false);
+        let waiter = if no_wait { None } else { at.add_waiter().ok() };
 
         let hub = Arc::clone(self);
         let at_bg = Arc::clone(&at);
-        let prompt = args.prompt;
+        let news = self.take_news(&sub.id);
+        let prompt = if news.is_empty() {
+            args.prompt
+        } else {
+            format!("{}\n\n{news}", args.prompt)
+        };
         crate::util::spawn_thread(Box::new(move || {
             let _guard = ActiveTurnGuard {
                 hub: Arc::clone(&hub),
@@ -1643,6 +1729,154 @@ impl Hub {
             args.timeout_seconds.unwrap_or(0.0),
             cancel,
         )
+    }
+
+    /// Records the next turn of `sub` as begun by `starter`, and returns it with
+    /// the one before. Refused while another one runs, so a parent's prompt and
+    /// messages never mix.
+    fn begin_turn(
+        &self,
+        sub: &AgentRecord,
+        origin: &str,
+        starter: &str,
+    ) -> Result<(Arc<ActiveTurn>, TurnRecord, Option<TurnRecord>), HubError> {
+        // `latest_outcome` may be adding to the record of the turn before.
+        let _record = self.result_mu.lock().unwrap();
+        let mut turns = self.active_turns.lock().unwrap();
+        if let Some(active) = turns.get(&sub.id) {
+            if !active.is_finished() {
+                return Err(HubError::refused(format!(
+                    "{} is still on turn {}; add to it with huddle steer, wait with huddle wait, or interrupt with huddle stop",
+                    short_name(&sub.id),
+                    active.turn_n
+                )));
+            }
+        }
+        let prev = self.load_turn(&sub.id);
+        if let Some(ref p) = prev {
+            if !p.is_terminal() {
+                return Err(HubError::refused(format!(
+                    "{} is still on turn {} ({}); add to it with huddle steer, wait with huddle wait, or interrupt with huddle stop",
+                    short_name(&sub.id),
+                    p.n,
+                    p.status
+                )));
+            }
+        }
+
+        let mut next_n = 1;
+        let mut transcript_path = String::new();
+        let mut session_id = String::new();
+        let mut marker = String::new();
+        let mut launched_at = 0.0;
+        let mut mark_offset = 0;
+        let mut mark_text = String::new();
+        let before = prev.clone();
+        if let Some(p) = prev {
+            next_n = p.n + 1;
+            transcript_path = p.transcript_path.unwrap_or_default();
+            session_id = p.session_id.unwrap_or_default();
+            marker = p.marker.unwrap_or_default();
+            launched_at = p.launched_at.unwrap_or(0.0);
+            if !transcript_path.is_empty() {
+                mark_offset = transcript::file_size(&sub.kind, &transcript_path);
+                mark_text = transcript::last_answer(&sub.kind, &transcript_path);
+            }
+        }
+
+        let tr = TurnRecord {
+            sub_id: Some(sub.id.clone()),
+            addr: Some(sub.terminal.clone()),
+            parent: Some(starter.to_string()),
+            profile: Some(sub.profile.clone()),
+            kind: Some(sub.kind.clone()),
+            n: next_n,
+            status: "sending".to_string(),
+            started: now_unix_f64(),
+            ended: None,
+            origin: Some(origin.to_string()),
+            note: None,
+            result: None,
+            stop_requested: None,
+            base_turn: 0,
+            started_from_error: None,
+            transcript_path: opt_non_empty(transcript_path),
+            session_id: opt_non_empty(session_id),
+            marker: opt_non_empty(marker),
+            launched_at: if launched_at != 0.0 {
+                Some(launched_at)
+            } else {
+                None
+            },
+            mark_offset: if mark_offset > 0 {
+                Some(mark_offset)
+            } else {
+                None
+            },
+            mark_text: opt_non_empty(mark_text),
+        };
+        self.save_turn(&sub.id, &tr).map_err(HubError::Internal)?;
+
+        let at = ActiveTurn::new(
+            sub.id.clone(),
+            short_name(&sub.id).to_string(),
+            starter.to_string(),
+            sub.profile.clone(),
+            sub.kind.clone(),
+            sub.terminal.clone(),
+            next_n,
+        );
+        turns.insert(sub.id.clone(), Arc::clone(&at));
+        Ok((at, tr, before))
+    }
+
+    /// Starts a turn of `sub` with messages. `prompt` is asked for them once no
+    /// other turn can begin.
+    pub(crate) fn wake_sub(
+        self: &Arc<Self>,
+        sub: &AgentRecord,
+        prompt: impl FnOnce() -> Option<String>,
+    ) -> Woken {
+        let Ok((at, tr, before)) = self.begin_turn(sub, ORIGIN_MESSAGE, "") else {
+            return Woken::Busy;
+        };
+        let guard = ActiveTurnGuard {
+            hub: Arc::clone(self),
+            at: Arc::clone(&at),
+        };
+        let sent = match prompt() {
+            Some(text) => self.send_sub_prompt(&sub.id, &sub.terminal, tr, &text).map(Some),
+            None => Ok(None),
+        };
+        if let Ok(Some(running)) = sent {
+            let hub = Arc::clone(self);
+            crate::util::spawn_thread(Box::new(move || {
+                hub.follow_turn_loop(&guard.at, running);
+            }));
+            return Woken::Started(Vec::new());
+        }
+        // No turn began: the one before is the last again, unless the agent was
+        // closed meanwhile.
+        {
+            let _record = self.result_mu.lock().unwrap();
+            let ours = |t: &TurnRecord| t.n == at.turn_n && !t.is_terminal();
+            if self.load_turn(&sub.id).as_ref().is_some_and(ours) {
+                let restored = match before {
+                    Some(ref p) => self.save_turn(&sub.id, p),
+                    None => fs::remove_file(self.turn_path(&sub.id)).map_err(|e| e.to_string()),
+                };
+                if let Err(e) = restored {
+                    (self.log)(&format!("restore the turn of {} failed: {e}", sub.id));
+                }
+            }
+        }
+        at.finish(self.latest_outcome(&sub.id));
+        match sent {
+            Err(SendSubErr::Exited) => Woken::Exited,
+            Err(SendSubErr::Cancelled) => Woken::Cancelled,
+            Err(SendSubErr::Other(e)) => Woken::Failed(e),
+            Ok(_) => Woken::Busy,
+        }
     }
 
     // --- Wait ---
@@ -1705,16 +1939,12 @@ impl Hub {
             .load_turn(&sub.id)
             .ok_or_else(|| HubError::refused(format!("{} has no turn", args.name)))?;
         if tr.is_terminal() {
-            let dummy = ActiveTurn::new(
-                sub.id.clone(),
-                short_name(&sub.id).to_string(),
-                sub.parent.clone(),
-                sub.profile.clone(),
-                sub.kind.clone(),
-                sub.terminal.clone(),
-                tr.n,
-            );
-            return Ok(self.outcome_from_turn(&dummy, &tr));
+            let ended = idle_turn(&sub.id, &tr);
+            if let Some(waiter) = self.hold_waiter(&sub.id) {
+                let timeout = args.timeout_seconds.unwrap_or(0.0);
+                return self.wait_on_active_turn(&ended, waiter, timeout, cancel);
+            }
+            return Ok(self.outcome_from_turn(&ended, &tr));
         }
 
         // Daemon may have restarted mid-turn: start a follower for the in-progress turn.
@@ -1759,7 +1989,7 @@ impl Hub {
                 let cand = if args.name.contains('/') {
                     args.name.clone()
                 } else {
-                    format!("{}/{}", caller.id, args.name)
+                    format!("{}/{}", main_of(&caller.id), args.name)
                 };
                 let res_dir = self.results_dir.join(paths::agent_key(&cand));
                 if !res_dir.is_dir() {
@@ -1824,8 +2054,9 @@ impl Hub {
         }
 
         let note = format!(
-            "[huddle] note from {} (your parent agent) during this turn: {}",
-            sub.parent, args.text
+            "[huddle] note from {} during this turn: {}",
+            self.resolve_caller(from).map(|c| c.id).unwrap_or_else(|| sub.parent.clone()),
+            args.text
         );
         self.backend
             .send(&sub.terminal, &note, "")
@@ -2056,6 +2287,27 @@ impl Hub {
                 continue;
             };
 
+            if tr.status == "sending" && tr.base_turn == 0 && sub.backend == KIND_HERDR {
+                // `base_turn` is recorded right before the prompt is typed.
+                let mut never = tr.clone();
+                never.sub_id = Some(sub.id.clone());
+                if never.origin.as_deref() == Some(ORIGIN_MESSAGE) {
+                    // The messages are still queued and start another turn.
+                    never.status = "interrupted".to_string();
+                    let _ = self.save_turn(&sub.id, &never);
+                    continue;
+                }
+                let at = idle_turn(&sub.id, &never);
+                if self.was_starting(&sub.id) {
+                    self.leave_swarm(&sub.id, "did not start");
+                    let _ = self.kill_and_remove(&sub.terminal);
+                    self.terms.write().unwrap().remove(&sub.terminal);
+                }
+                let note = "huddle restarted before its prompt was delivered.";
+                self.complete_turn(&at, never, "error", "", note);
+                continue;
+            }
+
             let at = {
                 let mut turns = self.active_turns.lock().unwrap();
                 if turns.contains_key(&sub.id) {
@@ -2064,7 +2316,7 @@ impl Hub {
                 let at = ActiveTurn::new(
                     sub.id.clone(),
                     short_name(&sub.id).to_string(),
-                    sub.parent.clone(),
+                    tr.parent.clone().filter(|p| !p.is_empty()).unwrap_or(sub.parent.clone()),
                     sub.profile.clone(),
                     sub.kind.clone(),
                     sub.terminal.clone(),
@@ -2077,7 +2329,6 @@ impl Hub {
             let mut tr_copy = tr;
             tr_copy.sub_id = Some(sub.id.clone());
             tr_copy.addr = Some(sub.terminal.clone());
-            tr_copy.parent = Some(sub.parent.clone());
             tr_copy.profile = Some(sub.profile.clone());
             tr_copy.kind = Some(sub.kind.clone());
 
@@ -2166,6 +2417,24 @@ impl Hub {
             exit_code: exit_code_for_status(&tr.status),
         }
     }
+}
+
+/// The main agent an agent belongs to, by its id.
+fn main_of(id: &str) -> &str {
+    id.split('/').next().unwrap_or(id)
+}
+
+/// Stands for a turn that ended, where an outcome is made from its record.
+fn idle_turn(sub_id: &str, tr: &TurnRecord) -> Arc<ActiveTurn> {
+    ActiveTurn::new(
+        sub_id.to_string(),
+        short_name(sub_id).to_string(),
+        tr.parent.clone().unwrap_or_default(),
+        tr.profile.clone().unwrap_or_default(),
+        tr.kind.clone().unwrap_or_default(),
+        tr.addr.clone().unwrap_or_default(),
+        tr.n,
+    )
 }
 
 struct ActiveTurnGuard {
@@ -2505,6 +2774,7 @@ mod tests {
             turns_dir.clone(),
             results_dir.clone(),
             dir.join("ops"),
+            dir.join("swarms"),
             Arc::clone(&stop),
             Arc::new(|_| {}),
         );

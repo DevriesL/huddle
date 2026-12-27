@@ -352,6 +352,18 @@ pub trait Backend: Send + Sync {
     fn herdr_sessions(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Whether the CLI in a pane ended and left its shell there.
+    fn cli_ended(&self, _addr: &str) -> bool {
+        false
+    }
+    /// Starts herdr session `name` in the background, without a window.
+    fn start_herdr_session(&self, _name: &str) -> Result<(), BackendError> {
+        Err(BackendError::Other("herdr executable not found".into()))
+    }
+    /// Stops herdr session `name` with everything in it and deletes it.
+    fn delete_herdr_session(&self, _name: &str) -> Result<(), BackendError> {
+        Ok(())
+    }
 }
 
 // --- Shared JSON extraction helpers for backend modules ---

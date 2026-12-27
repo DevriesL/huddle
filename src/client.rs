@@ -46,6 +46,11 @@ pub fn call<A: ToValue, R: FromValue>(op: &str, args: Option<&A>) -> Result<R, C
     call_with_timeout(op, args, Some(IO_TIMEOUT), false)
 }
 
+/// Like `call`, for what may start or end a herdr session with many agents.
+pub fn call_slow<A: ToValue, R: FromValue>(op: &str, args: Option<&A>) -> Result<R, CallError> {
+    call_with_timeout(op, args, Some(Duration::from_secs(90)), false)
+}
+
 /// Issues a potentially long-running blocking call (e.g., waiting `huddle ask`)
 /// with no read timeout, aborting cleanly if `util::stop_signaled()` triggers.
 pub fn call_long<A: ToValue, R: FromValue>(op: &str, args: Option<&A>) -> Result<R, CallError> {

@@ -522,3 +522,47 @@ fn write_pretty(val: &Value, indent: usize, out: &mut String) {
         }
     }
 }
+
+/// Runs `cmd` like `Command::output`, but kills it when it takes longer than
+/// `limit`: a server that hangs must not take every caller with it.
+pub fn output_within(
+    cmd: &mut std::process::Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    use std::sync::mpsc::{channel, Receiver};
+    fn drain(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+        let (tx, rx) = channel();
+        spawn_thread(Box::new(move || {
+            let mut buf = Vec::new();
+            if let Some(mut f) = from {
+                let _ = f.read_to_end(&mut buf);
+            }
+            let _ = tx.send(buf);
+        }));
+        rx
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let deadline = std::time::Instant::now() + limit;
+    let mut pause = 1;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(std::process::Output {
+                status,
+                stdout: out.recv().unwrap_or_default(),
+                stderr: err.recv().unwrap_or_default(),
+            });
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("no answer in {}s", limit.as_secs()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+        pause = (pause * 2).min(20);
+    }
+}

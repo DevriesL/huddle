@@ -5,6 +5,7 @@ use crate::backend::{
 };
 use crate::config;
 use crate::paths;
+use crate::util::output_within;
 use miniserde::json::{self, Object, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const HERDR_POLL_MS: u64 = 3000;
+/// herdr answers in milliseconds; one that takes this long hangs.
+const HERDR_CALL_LIMIT: Duration = Duration::from_secs(20);
 const HERDR_SHELLS: &[&str] = &[
     "zsh", "bash", "fish", "sh", "dash", "ksh", "-zsh", "-bash",
     "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
@@ -41,6 +44,8 @@ const PANE_BUSY_WAIT: Duration = Duration::from_secs(15);
 pub struct HerdrBackend {
     pub bin: PathBuf,
     pub session: String,
+    /// Set once the session is gone, so its watcher ends.
+    pub closed: AtomicBool,
 }
 
 impl HerdrBackend {
@@ -53,6 +58,7 @@ impl HerdrBackend {
             } else {
                 s.to_string()
             },
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -72,14 +78,18 @@ impl HerdrBackend {
         format_herdr_addr(self.session_name(), pane_id)
     }
 
-    fn call(&self, args: &[&str]) -> Result<Value, BackendError> {
-        let out = Command::new(&self.bin)
-            .arg("--session")
+    fn output(&self, args: &[&str]) -> Result<std::process::Output, BackendError> {
+        let mut cmd = Command::new(&self.bin);
+        cmd.arg("--session")
             .arg(self.session_name())
             .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| BackendError::Other(format!("herdr {}: {e}", short_args(args))))?;
+            .stdin(Stdio::null());
+        output_within(&mut cmd, HERDR_CALL_LIMIT)
+            .map_err(|e| BackendError::Other(format!("herdr {}: {e}", short_args(args))))
+    }
+
+    fn call(&self, args: &[&str]) -> Result<Value, BackendError> {
+        let out = self.output(args)?;
 
         for stream in [&out.stdout, &out.stderr] {
             let trimmed = String::from_utf8_lossy(stream);
@@ -124,13 +134,7 @@ impl HerdrBackend {
     }
 
     fn text(&self, args: &[&str]) -> Result<String, BackendError> {
-        let out = Command::new(&self.bin)
-            .arg("--session")
-            .arg(self.session_name())
-            .args(args)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| BackendError::Other(format!("herdr {}: {e}", short_args(args))))?;
+        let out = self.output(args)?;
 
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -254,11 +258,8 @@ impl HerdrBackend {
     }
 
     fn shell_in_front(&self, pane_id: &str) -> bool {
-        let fg = self.foreground_procs(pane_id);
-        match fg.first() {
-            None => true,
-            Some(first) => HERDR_SHELLS.iter().any(|shell| first.eq_ignore_ascii_case(shell)),
-        }
+        // A CLI's own wrapper may be a shell too, with the CLI beside it.
+        self.foreground_procs(pane_id).iter().all(|p| is_shell(p))
     }
 
     fn open_pane(
@@ -504,6 +505,10 @@ impl HerdrBackend {
     }
 }
 
+fn is_shell(program: &str) -> bool {
+    HERDR_SHELLS.iter().any(|shell| program.eq_ignore_ascii_case(shell))
+}
+
 struct HerdrAgent {
     pane_id: String,
     name: String,
@@ -564,6 +569,143 @@ fn map_herdr_error(args: &[&str], code: &str, msg: &str) -> BackendError {
         }
         _ => BackendError::Other(full),
     }
+}
+
+/// Variables that tell a program which pane or agent session it runs in. A new
+/// session's shells must not inherit them from whoever started the daemon.
+fn names_a_session(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    key.starts_with("HERDR_")
+        || key.starts_with("HC_")
+        || key.starts_with("CODEX_SANDBOX")
+        || matches!(
+            key.as_str(),
+            "HUDDLE_ID"
+                | "HUDDLE_HERDR_SESSION"
+                | "CLAUDECODE"
+                | "CLAUDE_PID"
+                | "CLAUDE_CODE_CHILD_NOTES_DIR"
+                | "CLAUDE_CODE_CHILD_SESSION"
+                | "CLAUDE_CODE_ENTRYPOINT"
+                | "CLAUDE_CODE_EXECPATH"
+                | "CLAUDE_CODE_MESSAGING_SOCKET"
+                | "CLAUDE_CODE_MESSAGING_TOKEN"
+                | "CLAUDE_CODE_SESSION_ATTENDED"
+                | "CLAUDE_CODE_SESSION_ID"
+                | "CLAUDE_CODE_SSE_PORT"
+                | "CODEX_THREAD_ID"
+        )
+}
+
+/// The user's login shell. A service has no SHELL, and herdr then opens
+/// /bin/sh, which reads none of the user's shell settings.
+#[cfg(unix)]
+fn login_shell() -> Option<String> {
+    let run = |cmd: &str, args: &[&str]| {
+        let out = Command::new(cmd).args(args).stdin(Stdio::null()).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let uid = paths::current_uid().to_string();
+    let shell = if cfg!(target_os = "macos") {
+        let user = run("/usr/bin/id", &["-un"])?;
+        let line = run("/usr/bin/dscl", &[".", "-read", &format!("/Users/{user}"), "UserShell"])?;
+        line.split_whitespace().last()?.to_string()
+    } else {
+        run("getent", &["passwd", &uid])?.rsplit(':').next()?.to_string()
+    };
+    Path::new(&shell).is_file().then_some(shell)
+}
+
+/// Starts herdr session `session` as a server without a window and waits until
+/// it answers. It outlives the daemon.
+pub fn start_session(bin: &Path, session: &str) -> Result<(), BackendError> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["--session", session, "server"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(names_a_session) {
+            cmd.env_remove(key);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // launchd ends a service's whole process group with it.
+        cmd.process_group(0);
+        let unset = |k: &str| !std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        if unset("SHELL") {
+            if let Some(shell) = login_shell() {
+                cmd.env("SHELL", shell);
+            }
+        }
+        if unset("LANG") && unset("LC_ALL") && unset("LC_CTYPE") {
+            cmd.env("LANG", if cfg!(target_os = "macos") { "en_US.UTF-8" } else { "C.UTF-8" });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| BackendError::Other(format!("start herdr session {session}: {e}")))?;
+
+    let herdr = HerdrBackend::new(bin.to_path_buf(), session);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if herdr.call(&["workspace", "list"]).is_ok() {
+            // Reap it when it ends while this daemon still runs.
+            crate::util::spawn_thread(Box::new(move || {
+                let _ = child.wait();
+            }));
+            return Ok(());
+        }
+        let ended = child.try_wait().ok().flatten();
+        if ended.is_some() || Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(BackendError::Other(format!(
+                "herdr session {session} did not start{}",
+                ended.map(|s| format!(" ({s})")).unwrap_or_default()
+            )));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Stops session `name` with everything in it and deletes it.
+pub fn end_session(bin: &Path, name: &str) -> Result<(), BackendError> {
+    let run = |verb: &str| {
+        let mut cmd = Command::new(bin);
+        cmd.args(["session", verb, name]).stdin(Stdio::null());
+        match output_within(&mut cmd, HERDR_CALL_LIMIT) {
+            Ok(out) if out.status.success() => Ok(()),
+            Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let _ = run("stop");
+    // The server may still be ending; only a stopped session can be deleted.
+    let mut last = String::new();
+    for _ in 0..25 {
+        match run("delete") {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+        if let Ok(list) = super::multi::run_herdr_session_list(bin) {
+            if !list.iter().any(|s| s.name == name) {
+                return Ok(());
+            }
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    Err(BackendError::Other(format!(
+        "herdr session {name} could not be deleted ({last}); end it with: herdr session stop {name}"
+    )))
 }
 
 pub fn find_herdr() -> Result<PathBuf, String> {
@@ -833,6 +975,15 @@ impl Backend for HerdrBackend {
         Ok(())
     }
 
+    fn cli_ended(&self, addr: &str) -> bool {
+        // On Windows a CLI may itself run in a cmd.exe.
+        if cfg!(windows) {
+            return false;
+        }
+        let fg = self.foreground_procs(self.local_pane(addr));
+        !fg.is_empty() && fg.iter().all(|p| is_shell(p))
+    }
+
     fn run(&self, opts: &RunOptions) -> Result<TermRecord, BackendError> {
         let herdr_name = if opts.name.is_empty() {
             "huddle-agent"
@@ -942,6 +1093,12 @@ impl Backend for HerdrBackend {
 
         loop {
             if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            if self.closed.load(Ordering::Relaxed) {
+                for terminal in prev.into_keys() {
+                    on_event(Event::Removed { terminal });
+                }
                 return Ok(());
             }
             if let Ok(recs) = self.list_detailed() {

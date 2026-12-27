@@ -11,6 +11,9 @@
   回复会直接回到它自己的对话里。
 - **任何 agent 都能起任意 CLI 的子 agent。** Claude Code 可以把修复交给一个 Codex 子
   agent，把评审交给 Antigravity 上的 Gemini，然后像用自带的子 agent 一样跟每个接着聊。
+- **一个子 agent 可以长成一支团队。** 活太大、一个人做不完时，子 agent 会自己再起几个
+  （任意 CLI），在它们自己的频道里商量着做，不占你的界面。等它们都安静下来，你的 agent 才会
+  收到一次汇报。
 - **每个 agent 都会说明自己负责什么。** agent 可以声明自己的职责（"维护本地 Postgres"）
   和正在做的事，其他 agent 据此决定该找谁。
 - **在桌面端指挥它们。** 在 ChatGPT 或 Claude 桌面端里，你能看到所有 agent，给其中一个
@@ -122,6 +125,10 @@ huddle update
 - **子 agent** 会显示在 herdr-app 的 agents 列表里、挂在父 agent 下面（在 herdr 里是名为
   `名字 ← 父 agent` 的标签页）。你可以看它们在做什么，也可以直接在里面打字。主 agent
   结束时，它的子 agent 也会一起结束。
+- **swarm** 是由 agent 起的 agent 组成的团队。每个 swarm 在后台有自己的 herdr session，
+  不会占满你的侧边栏，你的主 agent 也能照常跟你说话。想看时用 `huddle swarm ls` 和
+  `herdr session attach <session>`。swarm 需要 herdr，在 herdr-app 里工作时也一样。主 agent
+  重启后，用原来的名字就能接回它的 swarm；`huddle swarm close` 才会结束它。
 - **消息不会打断你。** 发给某个 agent 的消息会等它空下来、并且你没在它的输入框里打字时
   才送进去。agent 长时间忙着时，只要运行 huddle 命令就会得知有消息在等，可以用
   `huddle inbox` 马上读到。
@@ -149,7 +156,8 @@ profile 就是一个 CLI 加上它的参数，默认有 `claude`、`codex`、`ki
 它的自动审查模式下：常规工作不停顿，有风险的操作由 CLI 自己的审查机制判断（Kimi 没有
 审查机制，会先问）。你可以编辑配置目录下的 `agents.json` 来修改或添加 profile（比如
 指定模型和推理强度的 Codex profile），或调整上限（默认每个 agent 同时最多 4 个子
-agent，总共 10 个；`max_subagents` 设为 0 就不限总数）。
+agent，总共 10 个，另有 4 个 swarm、每个最多 32 个 agent；`max_subagents` 设为 0 就不限
+总数）。每个 agent 都是一个在运行的 CLI，要占几百 MB 甚至更多内存。
 Windows 的配置目录是 `%APPDATA%\huddle`，macOS 和 Linux 的是 `~/.config/huddle`。
 `huddle profiles` 显示 agent 看到的内容。
 
@@ -160,6 +168,8 @@ Windows 的配置目录是 `%APPDATA%\huddle`，macOS 和 Linux 的是 `~/.confi
 ```bash
 huddle peers                   # 本 session 的主 agent（在 herdr-app 和 herdr 之外运行时列出所有 session）
 huddle rename api-claude auth  # 给主 agent 改个更好懂的名字
+huddle swarm ls                # 所有 swarm：里面的 agent、频道和 herdr session
+huddle swarm close storage     # 结束一个 swarm 和里面的所有 agent
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
 huddle update                  # 下载并安装最新的 release
@@ -170,7 +180,8 @@ huddle uninstall               # 撤销安装（--purge 会同时删掉 profile�
 ```
 
 agent 用的是 `huddle me`、`ask`、`tell`、`reply`、`inbox`、`spawn`、`send`、
-`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek` 和 `answer`，详见 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md)。
+`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek`、`answer`、`swarm`、`channel` 和
+`say`，详见 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md)。
 
 ## 工作原理
 
@@ -211,6 +222,7 @@ Qoder CLI（国内版 `qoderclicn` 1.2.1）只在 herdr-app 上测试过。
 - `~/.agents/skills/huddle/`：安装好的 skill 和程序
 - `~/.qoder/`（国内版为 `~/.qoder-cn/`）：Qoder CLI 的设置、skill 和会话记录
 - Windows 的 `%APPDATA%\huddle` 或 macOS、Linux 的 `~/.config/huddle/` 保存你的 profile（`agents.json`）、
-  每个主 agent 的职责（`mains.json`）和桌面应用用的令牌（`mcp-token`）
+  每个主 agent 的职责（`mains.json`）、桌面应用用的令牌（`mcp-token`）和正在运行的
+  swarm（`swarms/`）
 - Windows 的 `%LOCALAPPDATA%\huddle\run` 或 macOS、Linux 的 `/tmp/huddle-<用户 id>/` 或
   `$XDG_RUNTIME_DIR/huddle/` 保存后台服务的 socket、日志、回合结果和待送的消息

@@ -14,6 +14,10 @@ from ChatGPT or Claude on your desktop.
 - **Any agent can run subagents of any CLI.** Claude Code can hand a fix to a
   Codex subagent and a review to Gemini through Antigravity, then continue
   the conversation with each, like with its own native subagents.
+- **A subagent can grow into a team.** When a job turns out too big for one,
+  the subagent starts others, on any CLI, and they work it out in channels of
+  their own, out of your sight. Your agent hears back once, when they are
+  done talking.
 - **Everyone says what they do.** Each agent can declare its responsibility
   ("maintains the local Postgres") and what it is doing right now, and other
   agents choose whom to ask by them.
@@ -144,6 +148,12 @@ install need a restart.
 - **Subagents** appear under their parent in herdr-app's agents list (in
   herdr, as tabs named `name ← parent`). You can watch or type into them.
   When a main agent ends, its subagents end too.
+- **Swarms** are teams of agents that agents started. Each runs in a herdr
+  session of its own in the background, so your sidebar stays yours, and your
+  main agent can keep talking to you. Look in with `huddle swarm ls` and
+  `herdr session attach <session>`. A swarm needs herdr, also when you work in
+  herdr-app. It survives a restart of its main agent, which gets it back with
+  its name; `huddle swarm close` ends it.
 - **Messages never interrupt you.** A message for an agent waits until it is
   free and you are not typing into it. An agent busy for a long time hears
   of what waits whenever it runs a huddle command, and can read it at once
@@ -179,8 +189,9 @@ runs without stopping, and the CLI's own reviewer judges risky actions (Kimi,
 which has no reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on
 Windows or `~/.config/huddle` on macOS and Linux to change them, add your
 own (for example a Codex profile on a specific model and reasoning effort), or
-change the limits (by default 4 live subagents per agent, 10 in total; set
-`max_subagents` to 0 for no total limit). `huddle profiles` shows what your
+change the limits (by default 4 live subagents per agent, 10 in total, plus 4
+swarms of up to 32 agents; set `max_subagents` to 0 for no total limit). Each
+agent is a running CLI and takes a few hundred megabytes of memory or more. `huddle profiles` shows what your
 agents see.
 
 ## Commands
@@ -190,6 +201,8 @@ You rarely need these; they are what your agents run.
 ```bash
 huddle peers                   # main agents in this session (every session when run outside herdr-app and herdr)
 huddle rename api-claude auth  # give a main agent a better name
+huddle swarm ls                # swarms: their agents, channels and herdr sessions
+huddle swarm close storage     # end a swarm and every agent in it
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
 huddle update                  # download and install the latest release
@@ -200,7 +213,8 @@ huddle uninstall               # undo the install (--purge also removes profiles
 ```
 
 Agents use `huddle me`, `ask`, `tell`, `reply`, `inbox`, `spawn`, `send`,
-`wait`, `result`, `steer`, `stop`, `close`, `ls`, `peek` and `answer`; see
+`wait`, `result`, `steer`, `stop`, `close`, `ls`, `peek`, `answer`, `swarm`,
+`channel` and `say`; see
 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md).
 
 ## How it works
@@ -254,7 +268,8 @@ Qoder CLI (`qoderclicn` 1.2.1) was tested with herdr-app only.
   skills and transcripts
 - `%APPDATA%\huddle` on Windows or `~/.config/huddle/` on macOS and Linux holds
   your profiles (`agents.json`), each main agent's
-  charter (`mains.json`) and the desktop apps' token (`mcp-token`)
+  charter (`mains.json`), the desktop apps' token (`mcp-token`) and the live swarms
+  (`swarms/`)
 - The service stores its socket, log, turn results and pending messages in
   `%LOCALAPPDATA%\huddle\run` on Windows or in `/tmp/huddle-<user id>/`
   or `$XDG_RUNTIME_DIR/huddle/` on macOS and Linux

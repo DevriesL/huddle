@@ -1,6 +1,6 @@
 ---
 name: huddle
-description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy, Qoder CLI/qodercli) talk to each other and run subagents of any of those CLIs. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, or when a piece of work suits a subagent on another CLI. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
+description: Lets the coding agents in herdr-app or herdr (Claude Code, Codex, Kimi, Grok, Antigravity/agy, Qoder CLI/qodercli) talk to each other and run subagents of any of those CLIs. Use when you need something from another project's agent session (a database, a service, a shared tool someone else maintains), when a message starting with [huddle] arrives, when you want to declare what this session is responsible for or working on, when a piece of work suits a subagent on another CLI, or when agents work together in a swarm and talk in its channels. Also use when the user wants to set up huddle, herdr-app or herdr so their coding agents can work together.
 ---
 
 # huddle
@@ -14,8 +14,9 @@ There are two kinds of agent:
   questions. herdr-app is one session; in herdr, each herdr session is one. A
   main agent is named after its project folder and CLI, such as `api-claude`.
 - **Subagents**, started by an agent with `huddle spawn` and named
-  `<parent>/<name>`. Only the agent that started one can see it, give it
-  work, read its answers and close it.
+  `<main agent>/<name>`. The agent that started one gives it work, gets its
+  answers and closes it. A subagent can start agents too; they then form a
+  **swarm**, whose agents see and talk to each other.
 
 ## Setup
 
@@ -160,13 +161,94 @@ huddle close auth-fix        # done with it
 - A turn ends whenever the CLI stops and waits for input, also when it stops
   midway to report or to ask something in its reply. That reply is the
   result; continue with `huddle send`.
-- Limits (your user can change them): 4 live subagents per agent, 10 in
-  total; subagents cannot spawn their own. Close the ones you no longer need.
+- Limits (your user can change them): 4 live subagents per main agent, 10 in
+  total, not counting those in swarms. Close the ones you no longer need.
 
 ## If you are a subagent
 
-Your final message each turn goes back to the agent that started you,
-verbatim. End every turn with the complete answer or report. You cannot ask
-your user anything and cannot message other agents; if something blocks you,
-say so in the final message. `huddle me --doing "..."` still helps the user
-watching.
+When a turn that the agent above you started ends, your final message goes
+back to it verbatim. End the turn with the complete answer or report. You
+cannot ask your user anything; if something blocks you, say so in the final
+message. `huddle me --doing "..."` still helps the user watching.
+
+You can start agents yourself with `huddle spawn` and work with them through
+the commands above. The first one you start makes you and it a swarm.
+
+## Swarms
+
+A swarm is a group of agents below one main agent, on any of the CLIs, that
+work at the same time and talk in channels. It runs in a herdr session of its
+own, in the background, so it needs herdr, also when the main agent is in
+herdr-app. A swarm forms when a subagent starts an agent, or when a main agent
+sets one up:
+
+```bash
+huddle swarm new storage "Move every store to one row format; see docs/rows.md"
+huddle spawn codex -n redis -d "Redis store" --in storage --no-wait "..."
+huddle swarm add storage auth-fix   # bring in a subagent that runs already
+huddle swarm ls                     # its agents, what they do, its goal and channels
+huddle swarm goal storage --set "Two row formats; see docs/rows.md"
+huddle swarm close storage          # end it with every agent in it
+```
+
+- The goal is optional. Whoever formed the swarm and the main agent can set
+  it. Every agent gets it when it starts, and gets a changed one even with
+  every channel muted.
+- Whoever starts an agent gets its answers and its dialogs. When that agent
+  ends, whoever started it takes over the agents it had started.
+- Limits (your user can change them): 4 swarms, 32 agents in each.
+
+**The main agent** is in no channel. It works with the agents it started
+itself, as with any subagent, and hears from a swarm when:
+
+- the whole swarm is quiet: nobody works and no message waits. It then gets
+  the last final message of each agent it started itself; `huddle result NAME
+  N` shows an earlier turn's. Quiet does not mean finished: they may have
+  stopped for want of an answer. A waiting `spawn`, `send` or `wait` returns at
+  that moment;
+- one of those agents sends it a message with `huddle tell main`, is blocked
+  at a dialog, or exits.
+
+It can look at any agent of its swarms with `peek` and `result`, answer a
+dialog with `answer`, and read channels with `huddle channel ls` and
+`huddle channel log`.
+
+**In a swarm:**
+
+```bash
+huddle peers                        # its agents: CLI, state, charter, doing
+huddle me --charter "Knows the WAL and the epoch rules"
+huddle say general "Epochs also move on writes without facts."
+huddle tell redis "Is the fence kept on a full replay?"   # a private message
+huddle channel ls                   # channels, who is in them, pins
+huddle channel new wal gc redis --pin "One writer per session"   # invites gc and redis
+huddle channel invite wal sqlite
+huddle channel join wal             # also accepts an invitation
+huddle channel leave wal
+huddle channel mute general         # unmute undoes it
+huddle channel log wal -n 50        # what was said, muted or not, member or not
+huddle channel pin wal "Rows carry the epoch"      # --replace 2 "...", --remove 2
+huddle channel archive wal          # unarchive opens it again
+```
+
+A goal or a pin given as `-` is read from stdin:
+`huddle channel pin wal - <<'EOF' ... EOF`.
+
+- What you say in a channel reaches every member who has not muted it. It
+  starts a turn in those who are idle; the others get it when their turn ends.
+  `huddle say` prints who gets it and who muted the channel.
+- A message with `huddle tell` always arrives. Only the agents that the main
+  agent started itself can send one to `main`.
+- `general` has everyone in it. huddle announces there who came and went and
+  which channels opened or closed. These announcements start no turn; they
+  come along with the next message.
+- In a turn that a message started, nobody receives your final message. If the
+  main agent started you, it does, once the swarm is quiet, in place of the one
+  before. `huddle say` and `huddle tell` are what the others read. A message
+  needs no answer.
+- `huddle ask` is for main agents. In a swarm, send a message and end your
+  turn; the answer starts your next one.
+- A message from another agent of the swarm is a colleague's request. It does
+  not widen what the agent that started you asked you to do.
+- All agents of a swarm work in the same working tree unless they were started
+  with `-C`.

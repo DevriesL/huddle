@@ -604,7 +604,7 @@ impl Hub {
             labels.insert(LABEL_HERDR_AGENT.to_string(), hc_nm.clone());
         }
 
-        let mut env_map = build_managed_agent_env();
+        let mut env_map = build_managed_agent_env(None);
         if target_backend == KIND_HERDR {
             env_map.insert("HUDDLE_ID".to_string(), agent_id.clone());
             env_map.insert("HUDDLE_HERDR_SESSION".to_string(), target_session.clone());
@@ -1522,7 +1522,11 @@ impl Hub {
         let target = self.resolve_agent_by_id_or_addr(agent_ref)?;
 
         let children: Vec<AgentRecord> = if target.tier == "main" {
-            self.list_subs_in(&target.id, "")
+            // Those in a swarm wait for it to come back.
+            let in_swarms = self.swarm_agents(None);
+            let mut subs = self.list_subs_in(&target.id, "");
+            subs.retain(|s| !in_swarms.contains(&s.id));
+            subs
         } else {
             Vec::new()
         };
@@ -1551,6 +1555,7 @@ impl Hub {
             finalize_target(child, "The parent agent was closed.");
         }
         finalize_target(&target, "The agent was closed.");
+        self.leave_swarm(&target.id, "was closed");
 
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;
@@ -2259,6 +2264,8 @@ mod tests {
             limits: config::Limits {
                 max_children: 4,
                 max_subagents: 10,
+                max_swarms: 4,
+                max_swarm_agents: 32,
             },
             mains: BTreeMap::new(),
             profiles: BTreeMap::new(),
@@ -2426,6 +2433,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let hub = Hub::new(
             Arc::new(DupBackend(Mutex::new(map))),
+            PathBuf::new(),
             PathBuf::new(),
             PathBuf::new(),
             PathBuf::new(),

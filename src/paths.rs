@@ -134,6 +134,12 @@ pub fn mains_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("mains.json"))
 }
 
+/// Kept with the config, not in the runtime folder: a swarm outlives the daemon
+/// and must not lose its channels when the system cleans its temporary files.
+pub fn swarms_dir() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join("swarms"))
+}
+
 pub fn socket_path() -> Result<PathBuf, String> {
     Ok(runtime_dir()?.join("huddle.sock"))
 }

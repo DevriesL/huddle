@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Stands in for Claude Code in tests/swarm.py: takes prompts in a herdr pane,
+reports its state to herdr and writes a transcript, without calling a model.
+
+Lines of a prompt that begin with "!" are its orders:
+  !sh COMMAND     run it, with the pane's environment
+  !sleep SECONDS
+  !answer TEXT    the final message (otherwise "ok")
+  !block          show a dialog until a key is pressed
+  !exit
+"""
+import json, os, subprocess, sys, termios, time, tty
+from pathlib import Path
+
+argv = sys.argv[1:]
+session = argv[argv.index("--session-id") + 1] if "--session-id" in argv else "main"
+pane = os.environ["HERDR_PANE_ID"]
+me = os.environ.get("HUDDLE_ID", "main")
+folder = Path(os.environ["HOME"], ".claude", "projects", "fake")
+folder.mkdir(parents=True, exist_ok=True)
+seen = Path(os.environ["FAKE_LOG"])
+
+
+def report(state):
+    subprocess.run(["herdr", "pane", "report-agent", pane, "--source", "fake", "--agent", "claude",
+                    "--state", state], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def note(kind, text):
+    with seen.open("a") as f:
+        f.write(json.dumps({"at": time.time(), "me": me, "kind": kind, "text": text}) + "\n")
+
+
+def record(kind, text):
+    with (folder / f"{session}.jsonl").open("a") as f:
+        f.write(json.dumps({"type": kind, "message": {
+            "role": kind, "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 1200, "cache_read_input_tokens": 40000}}}) + "\n")
+
+
+def draw():
+    sys.stdout.write("\x1b[2J\x1b[H" + f"fake claude {me}\r\n\r\n❯ ")
+    sys.stdout.flush()
+
+
+def read_prompt():
+    buf = b""
+    pasting = False
+    while True:
+        c = os.read(0, 65536)
+        if not c:
+            sys.exit(0)
+        buf += c
+        if b"\x1b[200~" in buf:
+            pasting = True
+        if b"\x1b[201~" in buf:
+            pasting = False
+            buf = buf.replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"")
+        if buf == b"\x07":
+            return "!sleep 5\n!answer went on by myself"  # ctrl+g: as if a background command ended
+        if not pasting and buf.endswith(b"\r"):
+            text = buf.decode(errors="replace").replace("\r", "\n").strip()
+            if text:
+                return text
+            buf = b""
+
+
+old = termios.tcgetattr(0)
+tty.setraw(0)
+sys.stdout.write("\x1b[?2004h")
+try:
+    draw()
+    report("idle")
+    while True:
+        text = read_prompt()
+        report("working")
+        note("prompt", text)
+        record("user", text)
+        answer = "ok"
+        for line in text.split("\n"):
+            word, _, rest = line.partition(" ")
+            if word == "!sh":
+                r = subprocess.run(["/bin/sh", "-c", rest], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                note("ran", f"{rest}\n=> {r.returncode}\n{r.stdout}{r.stderr}")
+            elif word == "!sleep":
+                time.sleep(float(rest))
+            elif word == "!answer":
+                answer = rest
+            elif word == "!block":
+                report("blocked")
+                sys.stdout.write("\r\nAllow this? 1. Yes 2. No (esc to cancel)\r\n")
+                sys.stdout.flush()
+                note("key", os.read(0, 64).decode(errors="replace"))
+                report("working")
+            elif word == "!exit":
+                sys.exit(0)
+        record("assistant", answer)
+        draw()
+        report("idle")
+finally:
+    termios.tcsetattr(0, termios.TCSANOW, old)

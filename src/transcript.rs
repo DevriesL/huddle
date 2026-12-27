@@ -404,6 +404,48 @@ fn line_has_user_marker(kind: &str, line: &str, marker: &str) -> bool {
     }
 }
 
+/// How many tokens the last request of this conversation held, where the CLI's
+/// record says so (Claude Code and Codex).
+pub fn context_tokens(kind: &str, path: &str) -> Option<i64> {
+    const TAIL: i64 = 512 * 1024;
+    let mut last = None;
+    if path.is_empty() || !matches!(kind, "claude" | "codex") {
+        return None;
+    }
+    let from = (file_size(kind, path) - TAIL).max(0);
+    for_each_jsonl_line(Path::new(path), from, |line, _| {
+        if !line.contains("input_tokens") {
+            return true;
+        }
+        let Ok(Value::Object(root)) = json::from_str::<Value>(line) else {
+            return true;
+        };
+        let dig = |keys: &[&str]| {
+            let mut o = &root;
+            for k in keys {
+                match o.get(*k) {
+                    Some(Value::Object(next)) => o = next,
+                    _ => return None,
+                }
+            }
+            Some(o)
+        };
+        let n = |o: &miniserde::json::Object, k: &str| crate::ipc::get_i64(o, k);
+        let used = if kind == "claude" {
+            dig(&["message", "usage"]).map(|u| {
+                n(u, "input_tokens")
+                    + n(u, "cache_read_input_tokens")
+                    + n(u, "cache_creation_input_tokens")
+            })
+        } else {
+            dig(&["payload", "info", "last_token_usage"]).map(|u| n(u, "input_tokens"))
+        };
+        last = used.filter(|u| *u > 0).or(last);
+        true
+    });
+    last
+}
+
 fn claude_tail(path: &str, offset: i64) -> String {
     let mut last = String::new();
     for_each_jsonl_line(Path::new(path), offset, |line, _| {

@@ -5,9 +5,9 @@ use crate::hub::{Hub, HubError};
 use crate::ipc::{
     self, AgentsResult, AnswerArgs, AskArgs, EmptyResult, FromValue, HerdrEventArgs, MeArgs,
     NameArgs, PeekArgs, PeersArgs, RenameArgs, ReplyArgs, Request, Response, ResultArgs, SendArgs, SpawnArgs,
-    StartMainArgs, StatusResult, SteerArgs, TellArgs, ToValue, WaitArgs, OP_AGENTS, OP_ANSWER,
+    StartMainArgs, StatusResult, SteerArgs, SwarmArgs, TellArgs, ToValue, WaitArgs, OP_AGENTS, OP_ANSWER,
     OP_ASK, OP_CLOSE, OP_HERDR_EVENT, OP_INBOX, OP_LS, OP_ME, OP_PEEK, OP_RENAME, OP_PEERS, OP_PROFILES, OP_REPLY,
-    OP_RESULT, OP_SEND, OP_SPAWN, OP_START_MAIN, OP_STATUS, OP_STEER, OP_STOP, OP_TELL, OP_WAIT,
+    OP_RESULT, OP_SEND, OP_SPAWN, OP_START_MAIN, OP_STATUS, OP_STEER, OP_STOP, OP_SWARM, OP_TELL, OP_WAIT,
     VIA_CLI, VIA_RELAY,
 };
 use crate::mcp::{load_or_create_token, McpServer};
@@ -287,6 +287,7 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
     let turns_dir = paths::turns_dir()?;
     let results_dir = paths::results_dir()?;
     let ops_dir = paths::ops_dir()?;
+    let swarms_dir = paths::swarms_dir()?;
 
     let mcp_server = McpServer::bind(port, token, version.to_string())?;
     let mcp_unblock = mcp_server.unblock_handle();
@@ -312,6 +313,7 @@ pub fn run(version: &str, service: bool) -> Result<(), String> {
         turns_dir,
         results_dir,
         ops_dir,
+        swarms_dir,
         Arc::clone(&stop),
         Arc::clone(&log_daemon),
     );
@@ -970,6 +972,16 @@ fn dispatch_op(req: Request, state: &IpcState, cancel: &AtomicBool) -> Response 
             Ok(res) => Response::ok(&res),
             Err(e) => map_hub_error(e),
         },
+        OP_SWARM => {
+            let args: SwarmArgs = match decode_args(&req.args) {
+                Ok(a) => a,
+                Err(e) => return Response::err("bad_request", e),
+            };
+            match state.hub.swarm_op(&req.from, args) {
+                Ok(res) => Response::ok(&res),
+                Err(e) => map_hub_error(e),
+            }
+        }
         OP_HERDR_EVENT => {
             let args: HerdrEventArgs = match decode_args(&req.args) {
                 Ok(a) => a,
@@ -1135,6 +1147,7 @@ mod tests {
             dir.join("turns"),
             dir.join("results"),
             dir.join("ops"),
+            dir.join("swarms"),
             Arc::clone(&stop),
             Arc::new(|_| {}),
         );

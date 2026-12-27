@@ -102,6 +102,8 @@ pub fn render_launch_agent_plist(binary_path: &Path, log_path: &Path, path_env: 
   <true/>\n\
   <key>KeepAlive</key>\n\
   <true/>\n\
+  <key>AbandonProcessGroup</key>\n\
+  <true/>\n\
   <key>EnvironmentVariables</key>\n\
   <dict>\n\
     <key>PATH</key>\n\
@@ -128,6 +130,7 @@ After=default.target\n\
 Type=simple\n\
 ExecStart={bin} daemon --service\n\
 Restart=on-failure\n\
+KillMode=process\n\
 RestartSec=2\n\
 Environment=\"PATH={pe}\"\n\
 \n\
@@ -305,15 +308,13 @@ pub fn install_service(env: &Env, binary_path: &Path) -> Result<Option<String>, 
                 )));
             }
             stop_running_daemon(env);
-            let (ok, out) =
-                run_cmd_status("systemctl", &["--user", "enable", "--now", SYSTEMD_UNIT_NAME]);
-            if !ok {
-                return Ok(Some(format!(
-                    "wrote unit; systemctl --user enable --now failed ({out})"
-                )));
+            // `restart` also starts it, and replaces a daemon of an older binary.
+            for verb in ["enable", "restart"] {
+                let (ok, out) = run_cmd_status("systemctl", &["--user", verb, SYSTEMD_UNIT_NAME]);
+                if !ok {
+                    return Ok(Some(format!("wrote unit; systemctl --user {verb} failed ({out})")));
+                }
             }
-            // Reload/restart so an already-running old daemon binary is replaced.
-            let _ = run_cmd_status("systemctl", &["--user", "restart", SYSTEMD_UNIT_NAME]);
             Ok(None)
         }
         "windows" => {

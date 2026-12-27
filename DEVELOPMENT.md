@@ -17,6 +17,7 @@ cargo build --release --target aarch64-apple-darwin
 target/aarch64-apple-darwin/release/huddle selftest   # every installed CLI for real, a short turn each
 cargo build && HUDDLE_VERSION=0.0.1 cargo build --target-dir target/old
 tests/launcher.sh target/debug/huddle target/old/debug/huddle   # the launcher's download and `huddle update`
+python3 tests/swarm.py target/debug/huddle   # swarms in a real herdr, with a stand-in for the CLIs (SIZE=32: a full one)
 ./package.sh                           # the release zips for macOS and Linux
 ```
 

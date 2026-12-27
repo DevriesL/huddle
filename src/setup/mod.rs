@@ -6,6 +6,7 @@ pub mod update;
 #[cfg(windows)]
 mod windows_path;
 
+use crate::swarm;
 use crate::backend::hc::find_hc;
 use crate::backend::herdr::find_herdr;
 use crate::client;
@@ -679,6 +680,7 @@ pub enum StepAction {
     SetCodexMcp,
     SetClaudeDesktopMcp,
     UninstallService,
+    EndSwarms(Vec<(PathBuf, String)>),
     StopDaemon {
         pid: u32,
         sock: PathBuf,
@@ -1626,6 +1628,16 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
         }
     }
 
+    // Swarms run on without the daemon, out of sight.
+    let swarms = swarm::saved_sessions(&env.config_dir.join("swarms"));
+    if !swarms.is_empty() {
+        let names: Vec<&str> = swarms.iter().map(|(_, s)| s.as_str()).collect();
+        res.push(
+            format!("end the swarms and the agents in them (herdr sessions {})", names.join(", ")),
+            StepAction::EndSwarms(swarms),
+        );
+    }
+
     // 3. herdr plugin unlink
     if let Some(herdr_bin) = env.find_herdr() {
         if env.herdr_plugin_path(&herdr_bin).is_some() {
@@ -1885,6 +1897,15 @@ fn execute_action(env: &Env, action: StepAction) -> Result<Option<String>, Strin
             Ok(None)
         }
         StepAction::UninstallService => service::uninstall_service(env),
+        StepAction::EndSwarms(swarms) => {
+            for (dir, session) in swarms {
+                if let Some(bin) = env.find_herdr() {
+                    crate::backend::herdr::end_session(&bin, &session).map_err(|e| e.to_string())?;
+                }
+                fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
+            }
+            Ok(None)
+        }
         StepAction::StopDaemon { pid, sock } => {
             stop_daemon_pid(pid, &sock)?;
             Ok(None)

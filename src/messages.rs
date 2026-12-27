@@ -155,6 +155,20 @@ pub fn with_wait(text: &str, secs: f64) -> String {
     format!("{} Waited {}.{}", &text[..end], fmt_wait(secs), &text[end..])
 }
 
+/// Changes of the agents and channels in a swarm, as one message.
+pub fn format_news(lines: &[&str]) -> String {
+    const SHOWN: usize = 10;
+    let skipped = lines.len().saturating_sub(SHOWN);
+    let mut out = String::from("[huddle] News in channel general:");
+    if skipped > 0 {
+        out.push_str(&format!("\n({skipped} earlier: huddle channel log general)"));
+    }
+    for l in &lines[skipped..] {
+        out.push_str(&format!("\n- {l}"));
+    }
+    out
+}
+
 /// Joins messages that reach an agent in one prompt. Each starts after a line
 /// carrying `tag`, a random value no message text can know in advance, so text
 /// inside a message cannot pass for the start of another one.

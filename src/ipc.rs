@@ -30,6 +30,7 @@ pub const OP_ANSWER: &str = "answer";
 pub const OP_START_MAIN: &str = "start_main";
 pub const OP_HERDR_EVENT: &str = "herdr_event";
 pub const OP_INBOX: &str = "inbox";
+pub const OP_SWARM: &str = "swarm";
 
 pub const VIA_CLI: &str = "cli";
 pub const VIA_RELAY: &str = "relay";
@@ -898,6 +899,60 @@ impl FromValue for TellResult {
     }
 }
 
+/// A `huddle swarm`, `huddle channel` or `huddle say` command. `action` names it;
+/// the fields it does not use stay empty.
+#[derive(Clone, Default)]
+pub struct SwarmArgs {
+    pub action: String,
+    pub swarm: String,
+    pub channel: String,
+    pub names: Vec<String>,
+    pub text: String,
+    /// The number of a pin, or how many log lines to show.
+    pub n: i64,
+}
+impl ToValue for SwarmArgs {
+    fn to_value(&self) -> Value {
+        let mut o = Object::new();
+        put_str(&mut o, "action", &self.action);
+        put_nonempty(&mut o, "swarm", &self.swarm);
+        put_nonempty(&mut o, "channel", &self.channel);
+        put_str_vec(&mut o, "names", &self.names);
+        put_nonempty(&mut o, "text", &self.text);
+        put_i64(&mut o, "n", self.n);
+        Value::Object(o)
+    }
+}
+impl FromValue for SwarmArgs {
+    fn from_obj(o: &Object) -> Self {
+        Self {
+            action: get_str(o, "action"),
+            swarm: get_str(o, "swarm"),
+            channel: get_str(o, "channel"),
+            names: get_str_vec(o, "names"),
+            text: get_str(o, "text"),
+            n: get_i64(o, "n"),
+        }
+    }
+}
+
+/// An answer that is shown as it is.
+pub struct TextResult {
+    pub text: String,
+}
+impl ToValue for TextResult {
+    fn to_value(&self) -> Value {
+        let mut o = Object::new();
+        put_str(&mut o, "text", &self.text);
+        Value::Object(o)
+    }
+}
+impl FromValue for TextResult {
+    fn from_obj(o: &Object) -> Self {
+        Self { text: get_str(o, "text") }
+    }
+}
+
 /// What `huddle inbox` took from the caller's queue, as one text in the form
 /// it would have been typed in.
 pub struct InboxResult {
@@ -1045,6 +1100,8 @@ pub struct SpawnArgs {
     pub prompt: String,
     pub no_wait: Option<bool>,
     pub timeout_seconds: Option<f64>,
+    /// The swarm the new agent joins; without it a main agent's subagent joins none.
+    pub swarm: Option<String>,
 }
 impl ToValue for SpawnArgs {
     fn to_value(&self) -> Value {
@@ -1056,6 +1113,7 @@ impl ToValue for SpawnArgs {
         put_str(&mut o, "prompt", &self.prompt);
         put_opt_bool(&mut o, "no_wait", self.no_wait);
         put_opt_f64(&mut o, "timeout_seconds", self.timeout_seconds);
+        put_opt_str(&mut o, "swarm", &self.swarm);
         Value::Object(o)
     }
 }
@@ -1069,6 +1127,7 @@ impl FromValue for SpawnArgs {
             prompt: get_str(o, "prompt"),
             no_wait: get_opt_bool(o, "no_wait"),
             timeout_seconds: get_opt_f64(o, "timeout_seconds"),
+            swarm: get_opt_str(o, "swarm"),
         }
     }
 }
@@ -1257,11 +1316,14 @@ impl FromValue for NameArgs {
 #[derive(Clone, Default)]
 pub struct CloseResult {
     pub id: String,
+    /// Agents of its swarm that it had started. They pass to whoever started it.
+    pub passed: Vec<String>,
 }
 impl ToValue for CloseResult {
     fn to_value(&self) -> Value {
         let mut o = Object::new();
         put_str(&mut o, "id", &self.id);
+        put_str_vec(&mut o, "passed", &self.passed);
         Value::Object(o)
     }
 }
@@ -1269,6 +1331,7 @@ impl FromValue for CloseResult {
     fn from_obj(o: &Object) -> Self {
         Self {
             id: get_str(o, "id"),
+            passed: get_str_vec(o, "passed"),
         }
     }
 }

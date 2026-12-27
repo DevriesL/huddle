@@ -6,7 +6,7 @@ use crate::backend::{
 };
 use miniserde::json::{self, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -102,6 +102,7 @@ impl HerdrPool {
             return cached;
         }
         let res = run_herdr_session_list(&self.bin);
+        let fetched = res.is_ok();
         let items = {
             let mut guard = self.list_cache.lock().unwrap();
             guard.at = Some(Instant::now());
@@ -118,7 +119,27 @@ impl HerdrPool {
                 self.ensure_session(&info.name);
             }
         }
+        if fetched {
+            // Sessions that ended would otherwise be polled for good.
+            let known: Vec<String> = self.sessions.read().unwrap().keys().cloned().collect();
+            for name in known {
+                if !items.iter().any(|i| i.running && i.name == name) {
+                    self.forget_session(&name);
+                }
+            }
+        }
         items
+    }
+
+    /// Forgets session `name` and ends its watcher.
+    fn forget_session(&self, name: &str) {
+        if let Some(h) = self.sessions.write().unwrap().remove(name) {
+            h.closed.store(true, Ordering::Relaxed);
+        }
+        *self.list_cache.lock().unwrap() = SessionListCache {
+            at: None,
+            items: Vec::new(),
+        };
     }
 
     fn backend_for(self: &Arc<Self>, session: &str) -> Result<Arc<HerdrBackend>, BackendError> {
@@ -160,11 +181,10 @@ impl MultiBackend {
     }
 }
 
-fn run_herdr_session_list(bin: &PathBuf) -> Result<Vec<HerdrSessionInfo>, String> {
-    let out = Command::new(bin)
-        .args(["session", "list", "--json"])
-        .stdin(Stdio::null())
-        .output()
+pub(super) fn run_herdr_session_list(bin: &Path) -> Result<Vec<HerdrSessionInfo>, String> {
+    let mut cmd = Command::new(bin);
+    cmd.args(["session", "list", "--json"]).stdin(Stdio::null());
+    let out = crate::util::output_within(&mut cmd, Duration::from_secs(20))
         .map_err(|e| format!("herdr session list: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
@@ -208,6 +228,30 @@ impl Backend for MultiBackend {
             Some(ref pool) => pool.session_list(),
             None => Vec::new(),
         }
+    }
+
+    fn cli_ended(&self, addr: &str) -> bool {
+        parse_herdr_addr(addr)
+            .and_then(|(sess, _)| self.route_herdr(sess).ok())
+            .is_some_and(|h| h.cli_ended(addr))
+    }
+
+    fn start_herdr_session(&self, name: &str) -> Result<(), BackendError> {
+        let Some(ref pool) = self.herdr else {
+            return Err(BackendError::Other("herdr executable not found".into()));
+        };
+        super::herdr::start_session(&pool.bin, name)?;
+        pool.ensure_session(name);
+        Ok(())
+    }
+
+    fn delete_herdr_session(&self, name: &str) -> Result<(), BackendError> {
+        let Some(ref pool) = self.herdr else {
+            return Ok(());
+        };
+        let res = super::herdr::end_session(&pool.bin, name);
+        pool.forget_session(name);
+        res
     }
 
     fn has_hc(&self) -> bool {
