@@ -1,4 +1,4 @@
-35444ce918a8f93da30743f482517e01fa119fdeab9ab1ac6eb0ee8b0a7b394a  huddle-2.6.0-linux-arm64.zip
-03d71b5b4f6974db3a51fad0bbb4536046533c12beca17c563297f03f9b12ae9  huddle-2.6.0-linux-x64.zip
-98f9f1e594ae0cd23f8d9bff7f365cf4c5ea9fccba8892d228b5f91790bdcd3f  huddle-2.6.0-macos-arm64.zip
-b6dc9bd3cb0af29ffcfc679a7e743263ad91c9f1a77a2415fe3c0ce48aaa62e8  huddle-2.6.0-windows-x64.zip
+dca59a24de0243d89f56be8eee938c9adf6686828cd601f33b94f23dc945f080  huddle-2.7.0-linux-arm64.zip
+670fb1c3031eccfefcc4c5ac71fb6347aa7c2c6b71007d00e96a2ea125b1be94  huddle-2.7.0-linux-x64.zip
+93797f7643face45b811430b6e97501eda673a1e311084c049511b7058a43238  huddle-2.7.0-macos-arm64.zip
+ac23bda060fe7ff1dd157a1fdfcf0fe48c4afcc1b6c6f9e381f28e8d723ef378  huddle-2.7.0-windows-x64.zip
