@@ -25,7 +25,7 @@ def user_path():
             return None
 
 
-def check_package(package, root, check_user_path):
+def check_package(package, root, check_user_path, old_build):
     with zipfile.ZipFile(package) as archive:
         archive.extractall(root / "unpacked skill")
     skill = root / "unpacked skill" / "huddle"
@@ -141,12 +141,12 @@ def check_package(package, root, check_user_path):
         bare = root / "npx skill" / "huddle"
         shutil.copytree(Path(__file__).resolve().parent.parent / "skills/huddle", bare,
                         ignore=shutil.ignore_patterns("*-amd64", "*-arm64"))
-        release = root / "releases" / f"v{version}"
+        release = root / "releases/download" / f"v{version}"
         release.mkdir(parents=True)
         shutil.copy(package, release)
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
         sums = bare / "bin/checksums.txt"
-        env["HUDDLE_DOWNLOAD_BASE"] = (root / "releases").as_uri()
+        env["HUDDLE_DOWNLOAD_BASE"] = (root / "releases/download").as_uri()
         downloaded = bare / "bin/windows-amd64/huddle.exe"
         bare_launcher = bare / "bin/huddle.cmd"
 
@@ -175,6 +175,36 @@ def check_package(package, root, check_user_path):
         assert downloaded.read_bytes() == program
         assert installed.read_bytes() == program
         run(installed, "uninstall", "--yes")
+
+        # `huddle update` replaces an old install, while its own program and
+        # the old daemon run from the folder it replaces.
+        if old_build:
+            old = root / "old" / "huddle"
+            shutil.copytree(skill, old)
+            manifest = old / "herdr-plugin.toml"
+            manifest.write_text(manifest.read_text(encoding="utf-8").replace(f'"{version}"', '"0.0.1"'),
+                                encoding="utf-8")
+            for name in ("huddle.exe", "huddle-startup.exe"):
+                shutil.copy(old_build / name, old / "bin/windows-amd64" / name)
+            run(old / "bin/huddle.cmd", "install", "--yes")
+            assert run(installed, "version").strip() == "0.0.1"
+            assert re.search(r"^version:\s+0\.0\.1$", run(installed, "status"), re.M)
+            latest = root / "releases/latest/download/checksums.txt"
+            latest.parent.mkdir(parents=True)
+
+            latest.write_bytes(f"{'0' * 64}  {package.name}\n".encode())
+            refused = subprocess.run([str(installed), "update"], cwd=root, env=env, timeout=45,
+                                     capture_output=True, encoding="utf-8", errors="replace")
+            assert refused.returncode == 1 and "does not match its checksum" in refused.stderr, refused
+            assert run(installed, "version").strip() == "0.0.1"
+
+            latest.write_bytes(f"{digest}  {package.name}\n".encode())
+            print(run(installed, "update"))
+            assert installed.read_bytes() == program
+            assert run(installed, "version").strip() == version
+            assert re.search(rf"^version:\s+{re.escape(version)}$", run(installed, "status"), re.M)
+            assert "is up to date" in run(installed, "update")
+            run(installed, "uninstall", "--yes")
     finally:
         if installed.exists() or (root / "run/huddle.sock").exists():
             run(launcher, "uninstall", "--yes")
@@ -182,5 +212,6 @@ def check_package(package, root, check_user_path):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="huddle-") as temp:
-        check_package(Path(sys.argv[1]).resolve(), Path(temp), "--check-user-path" in sys.argv[2:])
+        old_build = next((Path(a.split("=", 1)[1]).resolve() for a in sys.argv[2:] if a.startswith("--old-build=")), None)
+        check_package(Path(sys.argv[1]).resolve(), Path(temp), "--check-user-path" in sys.argv[2:], old_build)
     print("Windows package smoke test passed")

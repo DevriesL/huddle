@@ -97,14 +97,15 @@ Qoder CLI 和 Antigravity 的权限设置里放行 `huddle`（改之前先备份
 **更新：**
 
 ```bash
-npx skills update huddle -g -y
-huddle install --yes
+huddle update
 ```
 
-Windows 上第二条命令是 `& "$HOME\.agents\skills\huddle\bin\huddle.cmd" install --yes`。
-之前用 zip 安装的，可以解压新的 zip 再运行一次安装命令，也可以运行上面的 `npx skills add`
-命令，改用这种方式。你的 profile 和职责都会保留。2.1 之前的 profile（`agents.toml`）需要转成
-`agents.json`：`huddle doctor` 会提示，可以让 agent 来转。
+它会下载最新的 release，核对校验和后装好，不管 huddle 原来是用 `npx skills` 还是 zip 装的。
+你的 profile 和职责都会保留。
+
+2.7 之前的版本还没有这个命令，按上面的步骤装一次新版本即可。用 `npx skills update` 也行，之后再运行
+`huddle update`，它会完成剩下的步骤并重启 huddle 的后台服务。2.1 之前的 profile（`agents.toml`）
+需要转成 `agents.json`：`huddle doctor` 会提示，可以让 agent 来转。
 
 然后在 herdr-app（或 herdr）里启动你的 agent。安装之前就已经在跑的 agent 需要重启一次。
 
@@ -161,6 +162,7 @@ huddle peers                   # 本 session 的主 agent（在 herdr-app 和 he
 huddle rename api-claude auth  # 给主 agent 改个更好懂的名字
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
+huddle update                  # 下载并安装最新的 release
 huddle claude -C ~/code/api    # 在本 session 新开一个标签页，在那里起主 agent（或 codex、kimi、grok、agy、qodercli）
 huddle selftest                # 让每个已安装的 CLI 真实地跑一遍 huddle（每个一小轮）
 huddle mcp-url                 # 给桌面应用用的地址
@@ -183,9 +185,9 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 
 ## 隐私与安全
 
-- 一切都在你的机器上运行。huddle 不往任何地方发送数据。它只下载一样东西：用
-  `npx skills` 安装或更新 skill 后，从自己的 GitHub release 下载 huddle 的程序。每个子
-  agent 会像它的 CLI 平常那样，把提示和读到的内容发给那个 CLI 的服务商。
+- 一切都在你的机器上运行。huddle 不往任何地方发送数据。它只会从自己的 GitHub release 下载
+  huddle 本身：在你运行 `huddle update` 时，或者用 `npx skills` 安装、更新 skill 之后（skill
+  不带程序）。每个子 agent 会像它的 CLI 平常那样，把提示和读到的内容发给那个 CLI 的服务商。
 - 别的 agent 的请求不等于你的授权。skill 会让 agent 守在你交给它的范围内，遇到破坏性的
   或对外的操作先来问你。
 - 你从桌面应用发出的就算你本人，包括替 agent 回答权限确认、关掉 agent。只接上你自己在用

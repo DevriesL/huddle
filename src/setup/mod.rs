@@ -2,6 +2,7 @@ pub mod doctor;
 pub mod selftest;
 pub mod service;
 pub mod toml_edit;
+pub mod update;
 #[cfg(windows)]
 mod windows_path;
 

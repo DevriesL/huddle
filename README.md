@@ -111,16 +111,17 @@ them to huddle.
 **To update:**
 
 ```bash
-npx skills update huddle -g -y
-huddle install --yes
+huddle update
 ```
 
-On Windows, the second command is
-`& "$HOME\.agents\skills\huddle\bin\huddle.cmd" install --yes`. If you
-installed from a zip, unzip the new one and repeat its install command, or
-switch by running the `npx skills add` command above. Your profiles and
-charters are kept. Profiles from before 2.1 (`agents.toml`) need converting
-to `agents.json`: `huddle doctor` says so, and your agent can do it.
+It downloads the latest release, checks it and installs it, whether huddle
+came from `npx skills` or from a zip. Your profiles and charters are kept.
+
+A huddle older than 2.7 does not have this command yet: install the new
+version over it, as described above. `npx skills update` works too; run
+`huddle update` after it, which finishes the update and restarts huddle's
+service. Profiles from before 2.1 (`agents.toml`) need converting to
+`agents.json`: `huddle doctor` says so, and your agent can do it.
 
 Then start your agents in herdr-app (or herdr). Agents started before the
 install need a restart.
@@ -191,6 +192,7 @@ huddle peers                   # main agents in this session (every session when
 huddle rename api-claude auth  # give a main agent a better name
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
+huddle update                  # download and install the latest release
 huddle claude -C ~/code/api    # start a main agent there, in a new tab in this session (or codex, kimi, grok, agy, qodercli)
 huddle selftest                # drive each installed CLI through huddle for real (a short turn each)
 huddle mcp-url                 # the address for a desktop app
@@ -218,10 +220,10 @@ agents use the `huddle` command.
 ## Privacy and safety
 
 - Everything runs on your machine. huddle sends nothing anywhere. It
-  downloads one thing, its own program from its GitHub release, when the
-  skill was installed or updated with `npx skills`. Each subagent sends its
-  prompt and what it reads to its own CLI's provider, as that CLI always
-  does.
+  downloads only itself, from its GitHub releases: when you run
+  `huddle update`, or when `npx skills` installed or updated the skill, which
+  comes without the program. Each subagent sends its prompt and what it reads
+  to its own CLI's provider, as that CLI always does.
 - A request from another agent is not your authorization. The skill tells
   agents to keep within what you gave them and to ask you about anything
   destructive or outward-facing.

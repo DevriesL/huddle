@@ -8,7 +8,7 @@ const ENV_CONFIG: &str = "HUDDLE_CONFIG";
 const ENV_RUNTIME: &str = "HUDDLE_RUNTIME";
 const ENV_RELAY: &str = "HUDDLE_RELAY";
 const ENV_MCP_PORT: &str = "HUDDLE_MCP_PORT";
-const ENV_SKILL_DIR: &str = "HUDDLE_SKILL_DIR";
+pub const ENV_SKILL_DIR: &str = "HUDDLE_SKILL_DIR";
 
 pub fn home_dir() -> Result<PathBuf, String> {
     #[cfg(unix)]

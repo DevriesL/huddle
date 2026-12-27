@@ -81,8 +81,8 @@ move /y "%TMP_DIR%\huddle\bin\windows-amd64\huddle-startup.exe" "%BIN_DIR%\huddl
 rmdir /s /q "%TMP_DIR%" 2>nul
 
 :run
-"%BIN%" %*
-exit /b %ERRORLEVEL%
+rem On one line, which cmd reads at once: "huddle update" replaces this file.
+"%BIN%" %* & exit /b
 
 :failed
 if defined TMP_DIR rmdir /s /q "%TMP_DIR%" 2>nul

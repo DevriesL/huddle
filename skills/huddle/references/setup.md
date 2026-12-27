@@ -177,10 +177,13 @@ ask before running it.
 
 ## Update and remove
 
-To update a skill installed with `npx skills`, run
-`npx skills update huddle -g -y`, then repeat step 2 from the skill folder.
-With a zip, extract the new one and repeat step 2 from its folder. The
-installer keeps the user's profiles and charters.
+To update: `huddle update`. It downloads the latest release, checks it and
+installs it, however huddle was installed, and keeps the user's profiles and
+charters. It replaces huddle on the user's machine and restarts its service,
+so run it when they ask for it or agree to it. After `npx skills update`, run
+it too: it finishes the update. A huddle older than 2.7 has no such command:
+get the new skill with `npx skills add DevriesL/huddle -g -y` or the new zip,
+and repeat step 2 from its folder.
 
 To remove huddle: `huddle uninstall` (it lists what it removes; `--purge` also
 removes the user's profiles, charters and the desktop apps' token). If it was

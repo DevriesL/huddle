@@ -17,10 +17,11 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo test --locked
       - if: runner.os != 'Windows'
-        name: Verify that the launcher downloads its program
+        name: Verify that the launcher downloads its program and huddle update
         run: |
           cargo build --locked
-          tests/launcher.sh target/debug/huddle
+          HUDDLE_VERSION=0.0.1 cargo build --locked --target-dir target/old
+          tests/launcher.sh target/debug/huddle target/old/debug/huddle
       - if: runner.os == 'macOS'
         name: Verify macOS and Linux release packages
         run: |
@@ -34,7 +35,10 @@ jobs:
         run: |
           python package-windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tests/windows_package.py (Get-Item "dist/huddle-$(Get-Content VERSION)-windows-x64.zip") --check-user-path
+          $env:HUDDLE_VERSION = '0.0.1'
+          cargo build --locked --features windows-startup --target-dir target/old
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/windows_package.py (Get-Item "dist/huddle-$(Get-Content VERSION)-windows-x64.zip") --check-user-path --old-build=target/old/debug
       - if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
         with:

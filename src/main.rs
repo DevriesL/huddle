@@ -78,6 +78,7 @@ fn main() {
             Ok(())
         }
         "install" => run_install(rest),
+        "update" => run_update(rest),
         "uninstall" => run_uninstall(rest),
         "doctor" => run_doctor(rest),
         "selftest" => run_selftest(rest),
@@ -171,6 +172,7 @@ fn is_local_command(cmd: &str) -> bool {
             | "mcp"
             | "profiles"
             | "install"
+            | "update"
             | "uninstall"
             | "doctor"
             | "selftest"
@@ -201,6 +203,7 @@ usage: huddle <command> [args]
 commands:
   version                                         print huddle version
   install [--yes]                                 set up huddle, daemon service, CLI rules, and desktop MCP
+  update                                          download and install the latest release
   uninstall [--yes] [--purge]                     undo huddle install (--purge also removes config dir)
   doctor                                          check install, daemon, backends, CLIs, and desktop MCP
   selftest [clis...] [--backend hc|herdr] [--keep] run one subagent turn per installed CLI
@@ -1288,6 +1291,23 @@ fn run_install(args: &[String]) -> Result<(), CliErr> {
         });
     }
     Ok(())
+}
+
+fn run_update(args: &[String]) -> Result<(), CliErr> {
+    if let Some(a) = args.first() {
+        if a == "-h" || a == "--help" {
+            println!("usage: huddle update    download and install the latest release");
+            return Ok(());
+        }
+        return Err(unknown_flag("update", a));
+    }
+    let env = setup::Env::from_process()?;
+    let stdin = io::stdin();
+    let (mut out, mut err) = (io::stdout(), io::stderr());
+    match setup::update::run_update(&env, &mut stdin.lock(), &mut out, &mut err) {
+        0 => Ok(()),
+        code => Err(CliErr::Exit { code, msg: String::new() }),
+    }
 }
 
 fn run_uninstall(args: &[String]) -> Result<(), CliErr> {

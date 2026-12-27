@@ -15,7 +15,8 @@ export PATH="$HOME/.cargo/bin:$PATH"   # rustup's stable toolchain (has the musl
 cargo test                             # unit tests
 cargo build --release --target aarch64-apple-darwin
 target/aarch64-apple-darwin/release/huddle selftest   # every installed CLI for real, a short turn each
-tests/launcher.sh target/aarch64-apple-darwin/release/huddle   # the launcher's download
+cargo build && HUDDLE_VERSION=0.0.1 cargo build --target-dir target/old
+tests/launcher.sh target/debug/huddle target/old/debug/huddle   # the launcher's download and `huddle update`
 ./package.sh                           # the release zips for macOS and Linux
 ```
 
@@ -55,8 +56,10 @@ registry subtree.
    (cd dist && shasum -a 256 huddle-"$(cat ../VERSION)"-*.zip) > skills/huddle/bin/checksums.txt
    ```
 
-4. Publish those four zips as the GitHub release `v<version>` of that commit.
-   Its notes, in English and Chinese, are the changelog.
+4. Publish those four zips and that `checksums.txt` as the GitHub release
+   `v<version>` of that commit. `huddle update` finds the latest release
+   through its `checksums.txt`. The notes, in English and Chinese, are the
+   changelog.
 
 Until step 3 is pushed, a new install still gets the previous release's
 program. Push it and publish right after each other: in between, the launcher
