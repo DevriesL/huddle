@@ -157,10 +157,13 @@ def check_package(package, root, check_user_path, old_build):
         assert not downloaded.exists()
 
         sums.write_bytes(f"{'0' * 64}  huddle-{version}-linux-x64.zip\n{digest}  {package.name}\n".encode())
-        with ThreadPoolExecutor(3) as workers:
-            versions = list(workers.map(lambda _: run(bare_launcher, "version").strip(), range(3)))
-        assert versions == [version] * 3, versions
-        assert downloaded.read_bytes() == program
+        for _ in range(4):
+            shutil.rmtree(downloaded.parent, ignore_errors=True)
+            with ThreadPoolExecutor(6) as workers:
+                versions = list(workers.map(lambda _: run(bare_launcher, "version").strip(), range(6)))
+            assert versions == [version] * 6, versions
+            assert downloaded.read_bytes() == program
+            assert sorted(p.name for p in downloaded.parent.iterdir()) == ["huddle-startup.exe", "huddle.exe"]
 
         # Updating the skill cannot replace a program that is running; install does.
         downloaded.unlink()

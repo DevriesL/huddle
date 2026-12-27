@@ -20,6 +20,7 @@ set "RELEASES=https://github.com/DevriesL/huddle/releases"
 set "WANT="
 set "ZIP="
 set "TMP_DIR="
+set "STAGED="
 for /f "usebackq tokens=1,2" %%A in (`%SYS%\findstr.exe /c:"-windows-x64.zip" "%~dp0checksums.txt" 2^>nul`) do (
   set "WANT=%%A"
   set "ZIP=%%B"
@@ -47,7 +48,8 @@ if defined HUDDLE_DOWNLOAD_BASE (
 ) else (
   set "URL=%RELEASES%/download/v%VERSION%/%ZIP%"
 )
-set "TMP_DIR=%TEMP%\huddle-download-%RANDOM%%RANDOM%"
+set "UNIQUE=%RANDOM%%RANDOM%"
+set "TMP_DIR=%TEMP%\huddle-download-%UNIQUE%"
 mkdir "%TMP_DIR%" 2>nul
 rem Two launchers started in the same second get the same random numbers.
 if errorlevel 1 if exist "%TMP_DIR%" (goto fetch) else (goto failed)
@@ -69,15 +71,34 @@ if errorlevel 1 (
   echo huddle: could not unpack %ZIP% 1>&2
   goto failed
 )
-if not exist "%BIN_DIR%" mkdir "%BIN_DIR%"
-rem Windows lets a running program be renamed, but not overwritten.
-if exist "%BIN%" move /y "%BIN%" "%TMP_DIR%\old.exe" >nul
-if not exist "%BIN%" move /y "%TMP_DIR%\huddle\bin\windows-amd64\huddle.exe" "%BIN%" >nul
-if exist "%TMP_DIR%\huddle\bin\windows-amd64\huddle.exe" (
+if not exist "%BIN_DIR%" mkdir "%BIN_DIR%" 2>nul
+rem Next to its destination first, so that the final move is a rename.
+set "STAGED=%BIN%.%UNIQUE%"
+move /y "%TMP_DIR%\huddle\bin\windows-amd64\huddle-startup.exe" "%BIN_DIR%\huddle-startup.exe" >nul 2>nul
+move /y "%TMP_DIR%\huddle\bin\windows-amd64\huddle.exe" "%STAGED%" >nul 2>nul
+
+rem Several launchers may get here at once: one that finds the right program in
+rem place uses it. A virus scanner may also hold a new file for a moment.
+set "TRY=0"
+:place
+set "HAVE="
+set "SEEN="
+if exist "%BIN%" set "SEEN=1"
+if defined SEEN for /f "usebackq delims=" %%V in (`""%BIN%" version" 2^>nul`) do set "HAVE=%%V"
+if "%HAVE%"=="%VERSION%" goto placed
+if "%TRY%"=="6" (
   echo huddle: could not write "%BIN%" 1>&2
   goto failed
 )
-move /y "%TMP_DIR%\huddle\bin\windows-amd64\huddle-startup.exe" "%BIN_DIR%\huddle-startup.exe" >nul
+if not "%TRY%"=="0" "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
+set /a TRY+=1
+rem Windows lets a running program be renamed, but not overwritten.
+if defined SEEN move /y "%BIN%" "%TMP_DIR%\old%TRY%.exe" >nul 2>nul
+move /y "%STAGED%" "%BIN%" >nul 2>nul
+goto place
+
+:placed
+if exist "%STAGED%" del /q "%STAGED%" 2>nul
 rmdir /s /q "%TMP_DIR%" 2>nul
 
 :run
@@ -85,6 +106,7 @@ rem On one line, which cmd reads at once: "huddle update" replaces this file.
 "%BIN%" %* & exit /b
 
 :failed
+if defined STAGED if exist "%STAGED%" del /q "%STAGED%" 2>nul
 if defined TMP_DIR rmdir /s /q "%TMP_DIR%" 2>nul
 echo huddle: you can also download the zip for windows-x64 from %RELEASES%, extract it and run huddle\bin\huddle.cmd install 1>&2
 exit /b 127
