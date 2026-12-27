@@ -1,0 +1,131 @@
+#!/bin/sh
+# huddle launcher: runs bin/<os>-<arch>/huddle next to this script. The release
+# zips contain that program. The skill as `npx skills` installs it does not:
+# then the launcher downloads the release named in checksums.txt, once, and
+# uses it only if its SHA-256 matches.
+set -e
+
+SELF="$0"
+while [ -L "$SELF" ]; do
+  DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+  TARGET=$(readlink "$SELF")
+  case "$TARGET" in
+    /*) SELF="$TARGET" ;;
+    *) SELF="$DIR/$TARGET" ;;
+  esac
+done
+BIN_DIR=$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)
+
+RAW_OS=$(uname -s 2>/dev/null || echo unknown)
+RAW_ARCH=$(uname -m 2>/dev/null || echo unknown)
+
+case "$RAW_OS" in
+  Darwin) OS="darwin" ;;
+  Linux) OS="linux" ;;
+  *)
+    echo "huddle: unsupported operating system '$RAW_OS' (supported: darwin/arm64, linux/amd64, linux/arm64)." >&2
+    exit 127
+    ;;
+esac
+
+case "$RAW_ARCH" in
+  arm64|aarch64) ARCH="arm64" ;;
+  x86_64|amd64) ARCH="amd64" ;;
+  *)
+    echo "huddle: unsupported architecture '$RAW_ARCH' on $OS (supported: darwin/arm64, linux/amd64, linux/arm64)." >&2
+    exit 127
+    ;;
+esac
+
+PLATFORM="${OS}-${ARCH}"
+case "$PLATFORM" in
+  darwin-arm64) SLUG="macos-arm64" ;;
+  linux-amd64) SLUG="linux-x64" ;;
+  linux-arm64) SLUG="linux-arm64" ;;
+  *)
+    echo "huddle: unsupported platform '${OS}/${ARCH}' (supported: darwin/arm64, linux/amd64, linux/arm64)." >&2
+    exit 127
+    ;;
+esac
+
+TARGET_BIN="${BIN_DIR}/${PLATFORM}/huddle"
+RELEASES="https://github.com/DevriesL/huddle/releases"
+TMP=""
+
+fail() {
+  [ -z "$TMP" ] || rm -rf "$TMP"
+  echo "huddle: $1" >&2
+  echo "huddle: you can also download the zip for $SLUG from $RELEASES, unzip it and run huddle/bin/huddle install" >&2
+  exit 127
+}
+
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 15 --max-time 300 -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  else
+    echo "huddle: neither curl nor wget is installed" >&2
+    return 1
+  fi
+}
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1"
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1"
+  else
+    openssl dgst -sha256 -r "$1"
+  fi
+}
+
+unpack() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -p "$1" "$2"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c 'import sys, zipfile
+sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$1" "$2"
+  else
+    echo "huddle: neither unzip nor python3 is installed" >&2
+    return 1
+  fi
+}
+
+fetch() {
+  LINE=$(grep -- "-${SLUG}\.zip\$" "${BIN_DIR}/checksums.txt" 2>/dev/null | head -n 1) || true
+  [ -n "$LINE" ] || fail "missing binary for ${OS}/${ARCH} at ${TARGET_BIN}."
+  WANT=${LINE%% *}
+  ZIP=${LINE##* }
+  VERSION=${ZIP#huddle-}
+  VERSION=${VERSION%-"$SLUG".zip}
+  URL="${HUDDLE_DOWNLOAD_BASE:-$RELEASES/download}/v${VERSION}/${ZIP}"
+
+  # Next to its destination, so that the final rename is atomic: several
+  # agents may get here at once.
+  mkdir -p "${BIN_DIR}/${PLATFORM}" 2>/dev/null &&
+    TMP=$(mktemp -d "${BIN_DIR}/${PLATFORM}/.download.XXXXXX" 2>/dev/null) ||
+    fail "cannot write to ${BIN_DIR}. Run this in a terminal of your own, outside any sandbox: ${BIN_DIR}/huddle version"
+  trap 'rm -rf "$TMP"; exit 130' HUP INT TERM
+  echo "huddle: downloading huddle ${VERSION} for ${SLUG} from ${URL}" >&2
+  download "$URL" "$TMP/huddle.zip" || fail "could not download ${URL}"
+  GOT=$(sha256 "$TMP/huddle.zip") || fail "could not compute the checksum of ${ZIP}"
+  [ "${GOT%% *}" = "$WANT" ] ||
+    fail "${ZIP} does not match its checksum (expected ${WANT}, got ${GOT%% *}); it was not installed."
+  unpack "$TMP/huddle.zip" "huddle/bin/${PLATFORM}/huddle" > "$TMP/huddle" || fail "could not unpack ${ZIP}"
+  chmod 0755 "$TMP/huddle"
+  mv -f "$TMP/huddle" "$TARGET_BIN"
+  rm -rf "$TMP"
+  trap - HUP INT TERM
+}
+
+[ -f "$TARGET_BIN" ] || fetch
+# Some unzip tools drop the executable bit.
+[ -x "$TARGET_BIN" ] || chmod +x "$TARGET_BIN" 2>/dev/null || true
+# A zip opened in Finder marks the binary as downloaded, and macOS may refuse
+# to run an unsigned binary with that mark.
+if [ "$OS" = "darwin" ]; then
+  xattr -d com.apple.quarantine "$TARGET_BIN" 2>/dev/null || true
+fi
+
+exec "$TARGET_BIN" "$@"

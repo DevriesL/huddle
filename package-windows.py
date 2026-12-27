@@ -10,7 +10,7 @@ import zipfile
 
 def main():
     root = Path(__file__).resolve().parent
-    skill = root / "huddle"
+    skill = root / "skills" / "huddle"
     version = (root / "VERSION").read_text().strip()
     for path, key in [(root / "Cargo.toml", "package"), (skill / "herdr-plugin.toml", None)]:
         manifest = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -32,6 +32,8 @@ def main():
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
             for name in (root / "package-files.txt").read_text(encoding="utf-8").splitlines():
                 archive.write(skill / name, "huddle/" + name)
+            for name in ("README.md", "README.zh-CN.md"):
+                archive.write(root / name, "huddle/" + name)
             archive.write(skill / "bin/huddle.cmd", "huddle/bin/huddle.cmd")
             for exe in (binary, binary.with_name("huddle-startup.exe")):
                 archive.write(exe, "huddle/bin/windows-amd64/" + exe.name)

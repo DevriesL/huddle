@@ -16,6 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --locked
+      - if: runner.os != 'Windows'
+        name: Verify that the launcher downloads its program
+        run: |
+          cargo build --locked
+          tests/launcher.sh target/debug/huddle
       - if: runner.os == 'macOS'
         name: Verify macOS and Linux release packages
         run: |

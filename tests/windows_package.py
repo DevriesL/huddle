@@ -1,11 +1,13 @@
 """Exercise the shipped launcher, installer and daemon in a disposable Windows profile."""
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -131,6 +133,48 @@ def check_package(package, root, check_user_path):
         assert not startup.exists()
         if check_user_path:
             assert user_path() == before_path
+
+        # The skill as `npx skills` installs it has no program: its launcher
+        # downloads the release that checksums.txt names.
+        version = run(launcher, "version").strip()
+        program = (skill / "bin/windows-amd64/huddle.exe").read_bytes()
+        bare = root / "npx skill" / "huddle"
+        shutil.copytree(Path(__file__).resolve().parent.parent / "skills/huddle", bare,
+                        ignore=shutil.ignore_patterns("*-amd64", "*-arm64"))
+        release = root / "releases" / f"v{version}"
+        release.mkdir(parents=True)
+        shutil.copy(package, release)
+        digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        sums = bare / "bin/checksums.txt"
+        env["HUDDLE_DOWNLOAD_BASE"] = (root / "releases").as_uri()
+        downloaded = bare / "bin/windows-amd64/huddle.exe"
+        bare_launcher = bare / "bin/huddle.cmd"
+
+        sums.write_bytes(f"{'0' * 64}  {package.name}\n".encode())
+        refused = subprocess.run([str(bare_launcher), "version"], cwd=root, env=env, timeout=45,
+                                 capture_output=True, encoding="utf-8", errors="replace")
+        assert refused.returncode == 127 and "does not match its checksum" in refused.stderr, refused
+        assert not downloaded.exists()
+
+        sums.write_bytes(f"{'0' * 64}  huddle-{version}-linux-x64.zip\n{digest}  {package.name}\n".encode())
+        with ThreadPoolExecutor(3) as workers:
+            versions = list(workers.map(lambda _: run(bare_launcher, "version").strip(), range(3)))
+        assert versions == [version] * 3, versions
+        assert downloaded.read_bytes() == program
+
+        # Updating the skill cannot replace a program that is running; install does.
+        downloaded.unlink()
+        shutil.copy(system / "ping.exe", downloaded)
+        running = subprocess.Popen([str(downloaded), "-n", "60", "127.0.0.1"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            run(bare_launcher, "install", "--yes")
+        finally:
+            running.kill()
+            running.wait()
+        assert downloaded.read_bytes() == program
+        assert installed.read_bytes() == program
+        run(installed, "uninstall", "--yes")
     finally:
         if installed.exists() or (root / "run/huddle.sock").exists():
             run(launcher, "uninstall", "--yes")

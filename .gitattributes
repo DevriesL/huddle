@@ -1,0 +1,5 @@
+# cmd.exe needs CRLF to find labels reliably, and sh needs LF, whatever the
+# git settings of the machine that installs the skill.
+*.cmd text eol=crlf
+skills/huddle/bin/huddle text eol=lf
+skills/huddle/bin/checksums.txt text eol=lf

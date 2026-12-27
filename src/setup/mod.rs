@@ -113,6 +113,16 @@ impl Env {
         self.home.join(".agents").join("skills").join("huddle")
     }
 
+    /// What `huddle` on PATH runs. On macOS and Linux it is the launcher, not
+    /// the program: `npx skills update` empties the skill folder, and the
+    /// launcher then downloads the program again.
+    pub fn command_target(&self) -> PathBuf {
+        if self.os == "windows" {
+            return self.target_binary();
+        }
+        self.launcher_in(&self.skill_home())
+    }
+
     pub fn local_bin_link(&self) -> PathBuf {
         if self.os == "windows" {
             return self.target_binary();
@@ -1250,15 +1260,16 @@ pub fn plan_install(env: &Env) -> PlanResult {
             .push("Qoder CLI skill link & allow rule: qoder/qodercli/qoderclicn is not installed".into());
     }
 
-    // 3. PATH binary link (~/.local/bin/huddle -> installed binary)
+    // 3. PATH link (~/.local/bin/huddle -> installed launcher)
     let target_bin = env.target_binary();
     let link_path = env.local_bin_link();
-    if env.os != "windows" && !(is_symlink(&link_path) && same_place(&link_path, &target_bin)) {
+    let command = env.command_target();
+    if env.os != "windows" && !(is_symlink(&link_path) && same_place(&link_path, &command)) {
         res.push(
             format!(
                 "link {} -> {}, so every agent can run huddle",
                 link_path.display(),
-                target_bin.display()
+                command.display()
             ),
             StepAction::LinkLocalBin,
         );
@@ -1817,7 +1828,7 @@ fn execute_action(env: &Env, action: StepAction) -> Result<Option<String>, Strin
             Ok(None)
         }
         StepAction::LinkLocalBin => {
-            create_symlink(&env.target_binary(), &env.local_bin_link())?;
+            create_symlink(&env.command_target(), &env.local_bin_link())?;
             Ok(None)
         }
         StepAction::WriteDefaultAgentsJson => {

@@ -194,16 +194,16 @@ pub fn skill_dir() -> Option<PathBuf> {
             // <skill>/bin/<os>-<arch>/huddle -> <skill>
             if let Some(p) = exe_dir.parent().and_then(|p| p.parent()) {
                 candidates.push(p.to_path_buf());
-                // target/release/huddle -> <repo>/huddle
-                candidates.push(p.join("huddle"));
+                // target/release/huddle -> <repo>/skills/huddle
+                candidates.push(p.join("skills").join("huddle"));
             }
-            // <repo>/dist/bin/<os>-<arch>/huddle or target/<triple>/release/huddle -> <repo>/huddle
+            // <repo>/dist/bin/<os>-<arch>/huddle or target/<triple>/release/huddle -> <repo>/skills/huddle
             if let Some(p) = exe_dir
                 .parent()
                 .and_then(|p| p.parent())
                 .and_then(|p| p.parent())
             {
-                candidates.push(p.join("huddle"));
+                candidates.push(p.join("skills").join("huddle"));
             }
             // <skill>/bin/huddle -> <skill>
             if let Some(p) = exe_dir.parent() {
@@ -213,6 +213,7 @@ pub fn skill_dir() -> Option<PathBuf> {
         }
     }
     if let Ok(wd) = env::current_dir() {
+        candidates.push(wd.join("skills").join("huddle"));
         candidates.push(wd.join("huddle"));
         candidates.push(wd);
     }

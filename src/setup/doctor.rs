@@ -175,14 +175,14 @@ fn check_install(env: &Env, r: &mut Report<'_>) {
     let linked = if env.os == "windows" {
         target_bin.is_file()
     } else {
-        is_symlink(&link_path) && same_place(&link_path, &target_bin)
+        is_symlink(&link_path) && same_place(&link_path, &env.command_target())
     };
     r.check(
         linked,
         &if env.os == "windows" {
             format!("installed executable {}", target_bin.display())
         } else {
-            format!("{} -> {}", link_path.display(), target_bin.display())
+            format!("{} -> {}", link_path.display(), env.command_target().display())
         },
         fix,
     );

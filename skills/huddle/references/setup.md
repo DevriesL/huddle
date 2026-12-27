@@ -8,8 +8,8 @@ in.
 
 ## 1. Check what is there
 
-**Windows x64** — open PowerShell in the extracted skill folder (the one
-containing `SKILL.md`). Check which programs are available.
+**Windows x64** — open PowerShell in the skill folder (the one containing
+`SKILL.md`). Check which programs are available.
 
 ```powershell
 Get-Command herdr,hc,claude,codex,kimi,grok,agy,qoder,qodercli,qoderclicn -ErrorAction SilentlyContinue
@@ -25,7 +25,10 @@ command -v claude codex kimi grok agy qoder qodercli qoderclicn   # the coding a
 ```
 
 - **Platform**: huddle runs on Windows x64, macOS on Apple silicon and Linux (x64, arm64).
-  Each platform has its own zip, with the program in `bin/<platform>/`.
+  The program belongs in `bin/<platform>/`. A release zip includes it. After
+  `npx skills add` it is not there yet: the first run of `bin/huddle`
+  downloads it (under 1 MB) from huddle's GitHub release and checks it
+  against `bin/checksums.txt`, so that run needs network access.
 - **herdr-app or herdr**: huddle connects the agents that run inside one of
   them. If neither is installed, point your user to https://herdr.dev for
   herdr-app.
@@ -36,7 +39,7 @@ command -v claude codex kimi grok agy qoder qodercli qoderclicn   # the coding a
 
 ## 2. Install
 
-**Windows PowerShell**, from the extracted skill folder
+**Windows PowerShell**, from the skill folder
 
 ```powershell
 .\bin\huddle.cmd install
@@ -146,7 +149,13 @@ ask before running it.
 - **Legacy profiles** — convert `agents.toml` in `%APPDATA%\huddle` on
   Windows or `~/.config/huddle` on macOS and Linux, following step 2.
 - **PowerShell cannot find huddle** — run `.\bin\huddle.cmd install` from
-  the extracted skill folder, then reopen herdr and your terminal.
+  the skill folder, then reopen herdr and your terminal.
+- **The program cannot be downloaded**: run the command again where the
+  network is reachable and the skill folder can be written, such as your
+  user's own terminal. Or download the zip for the platform from
+  https://github.com/DevriesL/huddle/releases, unzip it and run its
+  `bin/huddle install`. `HUDDLE_DOWNLOAD_BASE` names a mirror to use in place
+  of `https://github.com/DevriesL/huddle/releases/download`.
 - **"this Codex session gives its commands no terminal"**: Codex runs in its
   background server. Run `huddle install` and restart that Codex.
 - **An agent is missing from `huddle peers`**: `huddle peers` lists the
@@ -166,8 +175,13 @@ ask before running it.
   screen and conversation log, which can change between versions. Run
   `huddle selftest` to check.
 
-To update, extract the new package and repeat step 2 from its skill folder.
-The installer keeps the user's profiles and charters.
+## Update and remove
+
+To update a skill installed with `npx skills`, run
+`npx skills update huddle -g -y`, then repeat step 2 from the skill folder.
+With a zip, extract the new one and repeat step 2 from its folder. The
+installer keeps the user's profiles and charters.
 
 To remove huddle: `huddle uninstall` (it lists what it removes; `--purge` also
-removes the user's profiles, charters and the desktop apps' token).
+removes the user's profiles, charters and the desktop apps' token). If it was
+installed with `npx skills`, also run `npx skills remove huddle -g -y`.

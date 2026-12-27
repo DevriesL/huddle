@@ -17,6 +17,12 @@
   派活并拿到它的回复，起新的 agent，替它们回答权限确认，也能把它们关掉。
 - **不用学新东西。** 你照常跟 agent 说话就行，其余的 skill 会教给它们。
 
+```bash
+npx skills add DevriesL/huddle -g -y
+```
+
+然后对你的 agent 说：*"帮我设置 huddle"*。详见[安装](#安装)。
+
 ## 用起来是什么样
 
 你在 herdr-app 里开几个 agent，每个项目一个。huddle 按"项目名-CLI 名"给它们起名
@@ -46,30 +52,40 @@
   Qoder CLI（`qoder`、`qodercli` 或 `qoderclicn`）
 - 可选：ChatGPT 或 Claude 桌面端，用来在那里指挥你的 agent
 
-从 GitHub release 下载适合你平台的 ZIP。
-
 ## 安装
 
-**让 agent 来装。** 给你的 coding agent 装上这个 skill 后，对它说：*"帮我设置 huddle"*。
-skill 会带它走完每一步（[references/setup.md](references/setup.md)），改动任何东西之前
-都会先问你。
-
-**在 Windows x64 上安装**，把 ZIP 解压到新目录，在包含 `huddle` 文件夹的目录中
-打开 PowerShell，运行
-
-```powershell
-.\huddle\bin\huddle.cmd install
+```bash
+npx skills add DevriesL/huddle -g -y
 ```
 
-确认安装计划后，安装程序会更新用户 `Path`，并在当前用户的启动文件夹里创建快捷方式。
-重新打开 herdr 和终端，运行 `huddle doctor` 检查。Windows 配置保存在 `%APPDATA%\huddle`。
+这会把 skill 装到 `~/.agents/skills/huddle`，你的 coding agent 都能从这里读到（需要
+[Node.js](https://nodejs.org)）。接下来有两种做法，选一种即可。
 
-**在 macOS 或 Linux 上安装**
+**让 agent 来做。** 对任意一个 agent 说：*"帮我设置 huddle"*。skill 会带它走完每一步
+（[references/setup.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/references/setup.md)），
+改动任何东西之前都会先问你。
+
+**自己运行安装程序。** 它会先列出要做的步骤，你确认后才执行。macOS 和 Linux：
 
 ```bash
-<skill 文件夹>/bin/huddle install        # 列出要做的步骤；加 --yes 才会执行
+~/.agents/skills/huddle/bin/huddle install
 huddle doctor                            # 检查结果
 ```
+
+Windows，在 PowerShell 里运行：
+
+```powershell
+& "$HOME\.agents\skills\huddle\bin\huddle.cmd" install
+```
+
+然后重新打开 herdr 和终端，运行 `huddle doctor` 检查。
+
+第一次运行时，huddle 会从自己的 [GitHub release](https://github.com/DevriesL/huddle/releases)
+下载适合你平台的程序（不到 1 MB），并用 skill 里的校验和核对。
+
+**没有 Node.js 的话**，从[最新的 release](https://github.com/DevriesL/huddle/releases/latest)
+下载适合你平台的 zip，解压后运行 `huddle/bin/huddle install`（Windows 上是
+`.\huddle\bin\huddle.cmd install`）。zip 里已经带了程序。
 
 `huddle install` 会把 `~/.agents/skills/huddle` 作为安装好的那一份（Claude Code、
 Qoder CLI 和 Antigravity 从这里取），把 `huddle` 放到 PATH 上，启动 huddle 的后台服务
@@ -78,9 +94,17 @@ Qoder CLI 和 Antigravity 的权限设置里放行 `huddle`（改之前先备份
 还会安装 herdr 的集成并把 huddle 作为插件链接进去。装了 ChatGPT 或 Claude 桌面端的话，
 会把它们接上 huddle。
 
-**更新时**，把新版本解压到任意位置，再运行上面对应平台的安装命令。
-你的 profile 和职责都会保留。2.1 之前的 profile（`agents.toml`）需要转成 `agents.json`：
-`huddle doctor` 会提示，可以让 agent 来转。
+**更新：**
+
+```bash
+npx skills update huddle -g -y
+huddle install --yes
+```
+
+Windows 上第二条命令是 `& "$HOME\.agents\skills\huddle\bin\huddle.cmd" install --yes`。
+之前用 zip 安装的，可以解压新的 zip 再运行一次安装命令，也可以运行上面的 `npx skills add`
+命令，改用这种方式。你的 profile 和职责都会保留。2.1 之前的 profile（`agents.toml`）需要转成
+`agents.json`：`huddle doctor` 会提示，可以让 agent 来转。
 
 然后在 herdr-app（或 herdr）里启动你的 agent。安装之前就已经在跑的 agent 需要重启一次。
 
@@ -144,7 +168,7 @@ huddle uninstall               # 撤销安装（--purge 会同时删掉 profile�
 ```
 
 agent 用的是 `huddle me`、`ask`、`tell`、`reply`、`inbox`、`spawn`、`send`、
-`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek` 和 `answer`，详见 [SKILL.md](SKILL.md)。
+`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek` 和 `answer`，详见 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md)。
 
 ## 工作原理
 
@@ -159,8 +183,9 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 
 ## 隐私与安全
 
-- 一切都在你的机器上运行。huddle 不往任何地方发送数据；每个子 agent 会像它的 CLI 平常
-  那样，把提示和读到的内容发给那个 CLI 的服务商。
+- 一切都在你的机器上运行。huddle 不往任何地方发送数据。它只下载一样东西：用
+  `npx skills` 安装或更新 skill 后，从自己的 GitHub release 下载 huddle 的程序。每个子
+  agent 会像它的 CLI 平常那样，把提示和读到的内容发给那个 CLI 的服务商。
 - 别的 agent 的请求不等于你的授权。skill 会让 agent 守在你交给它的范围内，遇到破坏性的
   或对外的操作先来问你。
 - 你从桌面应用发出的就算你本人，包括替 agent 回答权限确认、关掉 agent。只接上你自己在用
@@ -172,7 +197,7 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
 ## 排查问题
 
 运行 `huddle doctor`，它发现的每个问题都附带修复命令。常见情况见
-[references/setup.md](references/setup.md#problems)。huddle 会读取每个 CLI 的屏幕和对话
+[references/setup.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/references/setup.md#problems)。huddle 会读取每个 CLI 的屏幕和对话
 记录，这些可能随 CLI 版本变化：升级 CLI 之后，用 `huddle selftest` 检查一下。
 
 测试环境：herdr-app 0.1.20（herdr-core 0.1.22）、herdr 0.9.5、Claude Code 2.1.358、

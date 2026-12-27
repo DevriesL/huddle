@@ -1,0 +1,4 @@
+9a4530f2d437c919589a61b20797c20858341ccc38bd8e2e2ced8d8dc6ddaa0b  huddle-2.5.1-linux-arm64.zip
+cb2fd9d65f9f285e33a264ec33e1eacb277f31421654e53fa64d8a08fa1e3012  huddle-2.5.1-linux-x64.zip
+a1817c671da1c6eb8ecdde800acd72b1cf19bcc3303d00f89dda6561834a0ea6  huddle-2.5.1-macos-arm64.zip
+ddd138fa2b83106e9bdad90b556bb873dd8f55e94a42c17ad39f7d8096bed2f1  huddle-2.5.1-windows-x64.zip

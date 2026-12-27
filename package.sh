@@ -15,9 +15,9 @@ if [[ -z "$version" ]]; then
   exit 1
 fi
 
-plugin=$(sed -n 's/^version = "\(.*\)"/\1/p' huddle/herdr-plugin.toml)
+plugin=$(sed -n 's/^version = "\(.*\)"/\1/p' skills/huddle/herdr-plugin.toml)
 if [[ "$version" != "$plugin" ]]; then
-  echo "version mismatch: VERSION says $version, huddle/herdr-plugin.toml says $plugin" >&2
+  echo "version mismatch: VERSION says $version, skills/huddle/herdr-plugin.toml says $plugin" >&2
   exit 1
 fi
 
@@ -27,8 +27,8 @@ if [[ "$version" != "$cargo_ver" ]]; then
   exit 1
 fi
 
-if [[ ! -x huddle/bin/huddle ]]; then
-  echo "huddle/bin/huddle launcher is missing or not executable" >&2
+if [[ ! -x skills/huddle/bin/huddle ]]; then
+  echo "skills/huddle/bin/huddle launcher is missing or not executable" >&2
   exit 1
 fi
 
@@ -62,10 +62,11 @@ for spec in "${TARGETS[@]}"; do
   # Copy skill docs, config, plugin manifest, and launchers (never caches or .DS_Store).
   while IFS= read -r name; do
     mkdir -p "$(dirname "${stage}/huddle/${name}")"
-    cp "huddle/${name}" "${stage}/huddle/${name}"
+    cp "skills/huddle/${name}" "${stage}/huddle/${name}"
   done < package-files.txt
+  cp README.md README.zh-CN.md "${stage}/huddle/"
   # The Windows package and launcher are built by package-windows.py.
-  cp -p huddle/bin/huddle "${stage}/huddle/bin/"
+  cp -p skills/huddle/bin/huddle "${stage}/huddle/bin/"
 
   cp "$bin_src" "${stage}/huddle/bin/${plat_dir}/huddle"
   chmod 0755 "${stage}/huddle/bin/${plat_dir}/huddle"

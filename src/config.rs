@@ -493,9 +493,10 @@ mod tests {
     #[test]
     fn repo_skill_agents_json_parses_cleanly() {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("skills")
             .join("huddle")
             .join("agents.json");
-        let cfg = load_file(&p).expect("huddle/agents.json must load cleanly");
+        let cfg = load_file(&p).expect("skills/huddle/agents.json must load cleanly");
         assert_eq!(
             cfg.profile_order,
             vec![
