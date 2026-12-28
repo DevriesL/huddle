@@ -2265,7 +2265,6 @@ mod tests {
             limits: config::Limits {
                 max_children: 4,
                 max_subagents: 10,
-                max_swarms: 4,
                 max_swarm_agents: 32,
             },
             mains: BTreeMap::new(),

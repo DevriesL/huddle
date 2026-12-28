@@ -112,7 +112,7 @@ fn main() {
         "ls" => run_ls(rest),
         "peek" => run_peek(rest),
         "answer" => run_answer(rest),
-        "swarm" => run_swarm(rest),
+        "swarm" => Err(exit_usage(SWARM_GONE)),
         "channel" => run_channel(rest),
         "say" => run_say(rest),
         "me" => run_me(rest),
@@ -226,7 +226,7 @@ commands:
   reply <qid> [text...]                           answer a question addressed to you
   inbox                                           read the messages waiting for you now
   profiles [--json]                               list installed subagent profiles
-  spawn <profile> -n NAME [-d DESC] [-C DIR] [--in SWARM] [--no-wait] [--timeout S] [prompt...]
+  spawn <profile> -n NAME [-d DESC] [-C DIR] [--in CHANNEL] [--no-wait] [--timeout S] [prompt...]
                                                   start a subagent and run turn 1
   send NAME [--no-wait] [--timeout S] [prompt...] run the next turn on a subagent
   wait NAME [--timeout S]                         wait for a subagent's current turn
@@ -234,23 +234,19 @@ commands:
   steer NAME [text...]                            add a note to a subagent mid-turn
   stop NAME                                       interrupt a subagent's running turn
   destroy NAME                                    end a subagent for good, with all it knows
+  destroy --all MAIN-AGENT                        end all agents of a main agent, and its channels (you, from a terminal)
   ls [--json]                                     list your live subagents
   peek NAME [-n LINES]                            show a subagent's screen
   answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
-  swarm ls [SWARM]                                list swarms: agents, goal, channels
-  swarm new SWARM [goal...]                       form a swarm (main agents)
-  swarm add SWARM NAME...                         bring running subagents into a swarm (main agents)
-  swarm goal [SWARM] [--set TEXT]                 show or set a swarm's goal
-  swarm destroy SWARM                             end a swarm for good, with every agent in it
-  say CHANNEL [text...]                           say something in a channel of your swarm
-  channel ls [--all]                              list the channels, their members and pins
-  channel new CHANNEL [NAME...] [--pin TEXT]      open a channel and invite agents to it
-  channel join|leave|mute|unmute CHANNEL
-  channel archive|unarchive CHANNEL
-  channel invite CHANNEL NAME...
-  channel log CHANNEL [-n LINES]                  show what was said
+  channel                                         list the channels: goal, how many agents
+  channel CHANNEL [-n LINES]                      show one: goal, pins, who is in it, what was said
+  channel new CHANNEL [--goal TEXT] [NAME...]     open a channel and invite agents to it
+  channel goal CHANNEL [--set TEXT]               show or set what is worked on in it (main agents)
   channel pin CHANNEL [--replace N | --remove N] [text...]
                                                   show, add, change or remove pins
+  channel invite CHANNEL NAME...
+  channel join|leave|mute|unmute|archive|unarchive CHANNEL
+  say CHANNEL [text...]                           say something in a channel
   <cli> [-C DIR] [-n NAME] [--profile P] [--session herdr-app|NAME] [prompt...]
                                                   start a main agent (claude, codex, kimi, grok, agy, qodercli, pi)
   mcp-url                                         print the MCP URL with auth token in the path
@@ -541,6 +537,10 @@ fn run_tell(args: &[String]) -> Result<(), CliErr> {
         replace: replace.then_some(true),
     };
     let res: TellResult = client::call(OP_TELL, Some(&req))?;
+    if let Some(how) = res.how {
+        eprintln!("[huddle] message for {}. {how}", res.to);
+        return Ok(());
+    }
     eprintln!(
         "[huddle] message for {} queued{}; it arrives when {} is idle and its input box is empty",
         res.to,
@@ -701,7 +701,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
     let mut name = String::new();
     let mut desc = String::new();
     let mut dir = String::new();
-    let mut swarm = String::new();
+    let mut channel = String::new();
     let mut no_wait = false;
     let mut timeout_sec: f64 = 0.0;
     let mut pos: Vec<String> = Vec::new();
@@ -713,9 +713,9 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
             pos.extend(args[i + 1..].iter().cloned());
             break;
         } else if arg == "--in" {
-            swarm = take_val("spawn", "--in", "a swarm", args, &mut i)?.into();
+            channel = take_val("spawn", "--in", "a channel", args, &mut i)?.into();
         } else if let Some(v) = arg.strip_prefix("--in=") {
-            swarm = v.into();
+            channel = v.into();
         } else if arg == "-n" || arg == "--name" {
             name = take_val("spawn", "-n/--name", "a value", args, &mut i)?.into();
         } else if let Some(v) = arg.strip_prefix("--name=") {
@@ -733,7 +733,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
         } else if let Some(raw) = arg.strip_prefix("--timeout=") {
             timeout_sec = parse_timeout("spawn", raw, false)?;
         } else if arg == "-h" || arg == "--help" {
-            println!("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--in SWARM] [--no-wait] [--timeout S] [prompt...|stdin]");
+            println!("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--in CHANNEL] [--no-wait] [--timeout S] [prompt...|stdin]");
             return Ok(());
         } else if arg.starts_with('-') && pos.len() <= 1 {
             return Err(unknown_flag("spawn", arg));
@@ -744,7 +744,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
     }
 
     if pos.is_empty() || name.is_empty() {
-        return Err(exit_usage("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--in SWARM] [--no-wait] [--timeout S] [prompt...|stdin]"));
+        return Err(exit_usage("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--in CHANNEL] [--no-wait] [--timeout S] [prompt...|stdin]"));
     }
     let profile = pos[0].clone();
     let prompt = read_message_text(&pos[1..])?;
@@ -760,7 +760,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
         } else {
             None
         },
-        swarm: (!swarm.is_empty()).then_some(swarm),
+        channel: (!channel.is_empty()).then_some(channel),
     };
 
     let out: TurnOutcome = if no_wait {
@@ -1092,15 +1092,25 @@ fn parse_pos_int(cmd: &str, label: &str, raw: &str) -> Result<i64, CliErr> {
     }
 }
 
-const CLOSE_RENAMED: &str = "huddle: close is now called destroy. It ends the agent for good, with its conversation and all it has read. An idle agent costs no tokens. huddle destroy NAME, huddle swarm destroy SWARM";
+const CLOSE_RENAMED: &str = "huddle: close is now called destroy: huddle destroy NAME ends the agent for good, with its conversation and all it has read. An idle agent costs no tokens. A piece of work that is finished: huddle channel archive CHANNEL, which keeps its agents";
+const SWARM_GONE: &str = "huddle: there is no huddle swarm command. Agents work together in channels: huddle channel new CHANNEL --goal TEXT, huddle spawn PROFILE -n NAME --in CHANNEL, huddle channel";
+const DESTROY_USAGE: &str = "usage: huddle destroy NAME\n       huddle destroy --all MAIN-AGENT   (you, from a terminal of your own)";
 
 fn run_destroy(args: &[String]) -> Result<(), CliErr> {
-    if args.len() != 1 || args[0] == "-h" || args[0] == "--help" {
-        if args.first().is_some_and(|a| a == "-h" || a == "--help") {
-            println!("usage: huddle destroy NAME");
+    match args {
+        [h] if h == "-h" || h == "--help" => {
+            println!("{DESTROY_USAGE}");
             return Ok(());
         }
-        return Err(exit_usage("usage: huddle destroy NAME"));
+        [all, owner] if all == "--all" => {
+            return swarm_call(SwarmArgs {
+                action: "destroy all".into(),
+                swarm: owner.clone(),
+                ..Default::default()
+            });
+        }
+        [name] if !name.starts_with('-') => {}
+        _ => return Err(exit_usage(DESTROY_USAGE)),
     }
     let res: CloseResult = client::call(
         OP_CLOSE,
@@ -1335,102 +1345,67 @@ fn split_flags(
     Ok((words, vals))
 }
 
-const SWARM_USAGE: &str = "\
-usage: huddle swarm ls [SWARM]
-       huddle swarm new SWARM [goal...]
-       huddle swarm add SWARM NAME...
-       huddle swarm goal [SWARM] [--set TEXT]
-       huddle swarm destroy SWARM
-A goal of - is read from stdin; --set \"\" clears it.";
-
-fn run_swarm(args: &[String]) -> Result<(), CliErr> {
-    let Some(action) = args.first().map(String::as_str) else {
-        return Err(exit_usage(SWARM_USAGE));
-    };
-    if action == "-h" || action == "--help" {
-        println!("{SWARM_USAGE}");
-        return Ok(());
-    }
-    let (flags, names): (&[&str], usize) = match action {
-        "goal" => (&["--set"], 9),
-        "new" => (&[], 1),
-        _ => (&[], usize::MAX),
-    };
-    let (words, mut vals) = split_flags(&format!("swarm {action}"), &args[1..], flags, names)?;
-    let mut req = SwarmArgs {
-        action: action.to_string(),
-        swarm: words.first().cloned().unwrap_or_default(),
-        ..Default::default()
-    };
-    let rest = words.get(1..).unwrap_or_default();
-    match (action, words.len()) {
-        ("ls", 0 | 1) | ("destroy", 1) => {}
-        ("close", _) => return Err(exit_usage(CLOSE_RENAMED)),
-        ("goal", 0 | 1) => {
-            if let Some(text) = vals.remove("--set") {
-                req.n = 1;
-                req.text = optional_text(&[text])?;
-            }
-        }
-        ("new", 1..) => req.text = optional_text(rest)?,
-        ("add", 2..) => req.names = rest.to_vec(),
-        _ => return Err(exit_usage(SWARM_USAGE)),
-    }
-    swarm_call(req)
-}
-
 const CHANNEL_USAGE: &str = "\
-usage: huddle channel ls [--all]
-       huddle channel new CHANNEL [NAME...] [--pin TEXT]
-       huddle channel join|leave|mute|unmute|archive|unarchive CHANNEL
-       huddle channel invite CHANNEL NAME...
-       huddle channel log CHANNEL [-n LINES]
+usage: huddle channel                         list the channels
+       huddle channel CHANNEL [-n LINES]      show one
+       huddle channel new CHANNEL [--goal TEXT] [NAME...]
+       huddle channel goal CHANNEL [--set TEXT]
        huddle channel pin CHANNEL [--replace N | --remove N] [text...]
-A pin text of - is read from stdin. A main agent with several swarms adds
---in SWARM to ls, log and pin.";
+       huddle channel invite CHANNEL NAME...
+       huddle channel join|leave|mute|unmute|archive|unarchive CHANNEL
+A goal or a pin of - is read from stdin. From your own terminal, --of MAIN-AGENT
+says whose channels are meant.";
 
 fn run_channel(args: &[String]) -> Result<(), CliErr> {
-    let Some(action) = args.first().map(String::as_str) else {
-        return Err(exit_usage(CHANNEL_USAGE));
-    };
-    if action == "-h" || action == "--help" {
+    if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
         println!("{CHANNEL_USAGE}");
         return Ok(());
     }
-    let (flags, names): (&[&str], usize) = match action {
-        "ls" => (&["--all!", "--in"], 9),
-        "log" => (&["-n", "--in"], 9),
-        "new" => (&["--pin"], usize::MAX),
-        "pin" => (&["--replace", "--remove", "--in"], 1),
-        _ => (&[], usize::MAX),
+    // Anything that is no command is a channel to look at.
+    let (action, rest) = match args.first().map(String::as_str) {
+        None | Some("ls") => ("list", args.get(1..).unwrap_or_default()),
+        Some("log" | "view" | "show") => ("view", &args[1..]),
+        Some(a) if a.starts_with('-') => ("list", args),
+        Some(a) if swarm::VERBS.contains(&a) => (a, &args[1..]),
+        Some(_) => ("view", args),
     };
-    let (words, vals) = split_flags(&format!("channel {action}"), &args[1..], flags, names)?;
+    let (flags, names): (&[&str], usize) = match action {
+        "view" => (&["-n", "--of"], 9),
+        "new" => (&["--goal"], usize::MAX),
+        "goal" => (&["--set", "--of"], 9),
+        "pin" => (&["--replace", "--remove", "--of"], 1),
+        _ => (&["--of"], usize::MAX),
+    };
+    let (words, vals) = split_flags("channel", rest, flags, names)?;
     let number = |flag: &str| match vals.get(flag) {
         Some(raw) => parse_pos_int("channel", flag, raw),
         None => Ok(0),
     };
-    let val = |flag: &str| vals.get(flag).cloned().unwrap_or_default();
+    let text = |flag: &str| optional_text(&vals.get(flag).cloned().into_iter().collect::<Vec<_>>());
     let mut req = SwarmArgs {
-        action: format!("channel {action}"),
-        swarm: val("--in"),
+        action: action.to_string(),
+        swarm: vals.get("--of").cloned().unwrap_or_default(),
         channel: words.first().cloned().unwrap_or_default(),
         ..Default::default()
     };
-    let rest = words.get(1..).unwrap_or_default();
+    let more = words.get(1..).unwrap_or_default();
     match (action, words.len()) {
-        ("ls", 0) => req.n = vals.contains_key("--all") as i64,
-        ("join" | "leave" | "mute" | "unmute" | "archive" | "unarchive", 1) => {}
-        ("log", 1) => req.n = number("-n")?,
-        ("invite", 2..) => req.names = rest.to_vec(),
+        ("list", 0) | ("join" | "leave" | "mute" | "unmute" | "archive" | "unarchive", 1) => {}
+        ("view", 1) => req.n = number("-n")?,
+        ("invite", 2..) => req.names = more.to_vec(),
         ("new", 1..) => {
-            req.names = rest.to_vec();
-            req.text = optional_text(&vals.get("--pin").cloned().into_iter().collect::<Vec<_>>())?;
+            req.names = more.to_vec();
+            req.text = text("--goal")?;
+        }
+        ("goal", 1) => {
+            req.n = vals.contains_key("--set") as i64;
+            req.text = text("--set")?;
         }
         ("pin", 1..) => {
             req.n = number("--remove")?;
             if req.n == 0 {
                 req.n = number("--replace")?;
-                req.text = optional_text(rest)?;
+                req.text = optional_text(more)?;
                 if req.n > 0 && req.text.is_empty() {
                     return Err(exit_usage("huddle channel: --replace needs the new text"));
                 }

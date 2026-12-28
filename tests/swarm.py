@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,12 +107,35 @@ def never(me, part, secs=6):
     assert not [p for p in notes(me) if part in p], f"{me} got {part!r}"
 
 
-def states(swarm):
-    return dict(re.findall(r"^    (\S+)  \[\w*, ([^\]]+)\]", huddle(None, "swarm", "ls", swarm), re.M))
+def turn(name, owner="boss"):
+    f = T / f"run/turns/{owner}~{name}.json"
+    return json.loads(f.read_text()) if f.exists() else {}
 
 
-def all_idle(swarm):
-    return wait(f"{swarm} idle", lambda: set(states(swarm).values()) == {"idle"}, 90)
+def rest(*names):
+    """Waits until these agents are idle, also for herdr's status, which comes late."""
+    ended = ("done", "error", "interrupted")
+    wait(f"{names} idle", lambda: all(turn(n).get("status") in ended for n in names), 90)
+    time.sleep(3.5)
+
+
+def saved(owner="boss"):
+    return json.loads((T / f"cfg/swarms/{owner}/swarm.json").read_text())
+
+
+def counts(name):
+    """The channels the present or last turn of an agent counts for."""
+    return sorted(next(m for m in saved()["members"] if m["id"] == f"boss/{name}")["channels"])
+
+
+def view(ch, who=None):
+    return huddle(who, "channel", ch)
+
+
+def report(ch, after, part="", limit=60):
+    """The next report of a channel to the main agent after `after` messages."""
+    text = f"channel {ch} is quiet"
+    return wait(f"report of {ch} {part!r}", lambda: next((p for p in notes("main")[after:] if text in p and part in p), None), limit)
 
 
 def step(name):
@@ -133,369 +157,416 @@ def main_agent():
     sh("huddle", "me", "--name", "boss", "--doing", "testing", env=env)
 
 
-def team():
-    """boss's subagent idx, which started gc and redis."""
-    huddle("boss", "spawn", "claude", "-n", "idx", text="!answer hello")
-    for n in ("gc", "redis"):
-        huddle("idx", "spawn", "claude", "-n", n, "--no-wait", text="!sleep 1")
-    got("gc", "Your task, from idx")
-    got("redis", "Your task, from idx")
-    all_idle("idx")
+def work(ch="api", goal="ship v3", *names):
+    """A channel with a goal and agents in it that have had their first turn."""
+    huddle("boss", "channel", "new", ch, "--goal", goal)
+    before = len(notes("main"))
+    for n in names:
+        huddle("boss", "spawn", "claude", "-n", n, "-d", f"does {n}", "--in", ch, text=f"!sleep 1\n!answer {n} is up")
+    if names:
+        report(ch, before)
 
 
 def grow():
     step("a plain subagent answers as before")
     out = huddle("boss", "spawn", "claude", "-n", "idx", "-d", "indexes", text="!answer read it all")
     assert "read it all" in out, out
+    assert "huddle channel new NAME" in huddle("boss", "channel", ok=False)
 
-    step("it grows into a swarm when it starts an agent, and keeps its own pane")
-    huddle("boss", "send", "idx", "--no-wait", text=(
-        "!sh huddle spawn claude -n gc -d 'garbage collection' --no-wait '!sleep 6'\n!answer waiting for gc"))
-    got("gc", "Your task, from idx")
-    assert pane("idx")[0] == "t" and pane("gc")[0] == "huddle-idx", (pane("idx"), pane("gc"))
-    assert "huddle-idx" not in sh("herdr", "--session", "t", "workspace", "list")
+    step("it starts a helper: they are together from then on, and it keeps its own pane")
+    out = huddle("boss", "send", "idx", text="!sh huddle spawn claude -n gc -d 'garbage collection' '!sleep 5'\n!answer waiting for gc")
+    assert "waiting for gc" in out, out
+    started = next(n for n in notes("idx", "ran") if "huddle spawn claude -n gc" in n)
+    assert "It runs in the background. Its answer comes to you once your turn has ended." in started, started
+    assert "In no other channel:" in started and "- idx (Claude Code): indexes" in started and "- gc (Claude Code): garbage collection" in started, started
+    welcome = got("gc", "Your task, from idx")
+    assert "You are in channel general." in welcome and "- idx (Claude Code): indexes" in welcome, welcome
+    assert f"section Swarms in {ROOT}/skills/huddle/SKILL.md" in welcome, welcome
+    assert pane("idx")[0] == "t" and pane("gc")[0] == "huddle-boss", (pane("idx"), pane("gc"))
 
-    step("the starter gets the result; the main agent hears once, when all are quiet")
+    step("the helper's answer goes to who started it, and what that one makes of it to the main agent")
     got("idx", "subagent gc (claude) turn 1: done")
-    report = got("main", "swarm idx is quiet")
-    assert "idx (Claude Code), turn 3" in report, report
-    assert len(notes("main")) == 1, notes("main")
+    assert "The final message of this turn goes to boss." in got("idx", "subagent gc (claude) turn 1: done")
+    got("main", "subagent idx (claude) turn 3: done")
 
-    step("channels: a word in general reaches those who are idle and those who work")
-    huddle("idx", "spawn", "claude", "-n", "redis", "--no-wait", text="!sleep 1")
-    welcome = got("redis", "Your task, from idx")
-    assert "- idx started gc (Claude Code): garbage collection" in welcome, welcome
-    assert "With you in this swarm:\n- idx (Claude Code): indexes\n- gc (Claude Code): garbage collection\n" in welcome, welcome
-    assert f"How you reach each other: section Swarms in {ROOT}/skills/huddle/SKILL.md" in welcome, welcome
-    formed = next(n for n in notes("idx", "ran") if "huddle spawn claude -n gc" in n)
-    assert "It runs in the background in swarm idx." in formed and "huddle wait gc" in formed, formed
-    assert "You are in swarm idx with it now." in formed and "- gc (Claude Code): garbage collection" in formed, formed
-    assert "section Swarms in" in formed, formed
-    wait("gc idle", lambda: states("idx").get("gc") == "idle")
-    huddle("gc", "tell", "redis", text="!sleep 8")
-    wait("redis works", lambda: states("idx")["redis"] == "working")
-    out = huddle("gc", "say", "general", "epochs move without facts")
-    assert "It wakes idx." in out and "Working now, gets it afterwards: redis." in out, out
-    msg = got("idx", "epochs move without facts")
-    assert "gc (Claude Code) in channel general (3 members)." in msg and "boss gets the last final message you wrote" in msg, msg
-    msg = got("redis", "epochs move without facts")
-    assert "Nobody receives the final message" in msg, msg
+    step("who is there is seen in channels")
+    assert "huddle channel lists them" in huddle("gc", "peers", ok=False)
+    assert "boss" in huddle("boss", "peers")
+    assert "idx" in huddle("boss", "ls") and "gc" not in huddle("boss", "ls").replace("garbage", "")
+    lobby = view("general", "gc")
+    assert "working" not in lobby and "idle" not in lobby, lobby
 
-    step("news wakes nobody and goes along with the next message")
-    all_idle("idx")
-    before = len(notes("redis"))
-    out = huddle("gc", "channel", "new", "wal", "idx", "--pin", "one writer")
-    assert "Invited idx." in out, out
-    never("redis", "opened channel wal", 5)
-    assert len(notes("redis")) == before
-    huddle("gc", "tell", "redis", "ping")
-    assert "gc opened channel wal" in got("redis", "ping")
+    step("the main agent takes a subagent that runs into a channel: by invitation")
+    huddle("boss", "channel", "new", "wal", "--goal", "one writer", "idx")
+    invite = got("idx", "invites you to channel wal")
+    assert "Goal: one writer" in invite and "huddle channel join wal" in invite, invite
+    assert "nobody" in view("wal")
+    huddle("idx", "channel", "join", "wal")
+    assert "- idx (Claude Code): indexes [" in view("wal")
+    assert "idx" not in huddle("boss", "ls")
 
 
 def channels():
-    team()
-    huddle("gc", "channel", "new", "wal", "idx", "--pin", "one writer")
+    work("api", "ship v3", "one", "two")
+    step("an agent comes into the view of its channel")
+    w = got("two", "Your task, from boss")
+    assert "[huddle] You are in channel api." in w and "Goal: ship v3" in w, w
+    assert "- one (Claude Code): does one [" in w and "- two (Claude Code): does two [starting" in w or "- two (Claude Code): does two [" in w, w
+    assert 'huddle say api "..."' in w, w
+    assert "- two" in got("one", "Your task, from boss"), "one does not see two, which was still starting"
 
-    step("an invitation is a message; joining is the answer")
-    invite = got("idx", "invites you to channel wal")
-    assert "Pin 1 (gc): one writer" in invite and "huddle channel join wal" in invite, invite
-    assert "you are not in wal" in huddle("idx", "say", "wal", "hi", ok=False)
-    out = huddle("idx", "channel", "join", "wal")
-    assert "You are in wal: gc, idx." in out and "one writer" in out, out
-    huddle("redis", "channel", "join", "wal")
+    step("the list, the lobby and a view")
+    huddle("two", "channel", "new", "chat")
+    listed = huddle("one", "channel")
+    assert "api  [2 agents]  goal: ship v3" in listed and "chat  [1 agent]" in listed and "general  [2 agents]  everyone" in listed, listed
+    lobby = view("general", "one")
+    assert "- api: ship v3. In it: one, two" in lobby and "idle" not in lobby, lobby
+    huddle("one", "me", "--charter", "Knows the epoch rules", "--doing", "resting")
+    v = view("api", "two")
+    assert "- one (Claude Code): Knows the epoch rules [idle, context 41k tokens] now: resting" in v, v
 
-    step("muted means nothing arrives; others see who muted; looking still works")
-    huddle("redis", "channel", "mute", "wal")
-    out = huddle("gc", "say", "wal", "secret of wal")
-    assert "Muted, does not get it: redis." in out and "idx" in out, out
-    got("idx", "secret of wal")
-    never("redis", "secret of wal")
-    assert "secret of wal" in huddle("redis", "channel", "log", "wal")
-    assert "redis (muted)" in huddle("gc", "channel", "ls")
-    huddle("redis", "channel", "unmute", "wal")
+    step("said in a channel: whoever has not muted it hears it; the main agent may speak without being in it")
+    rest("one", "two")
+    out = huddle("one", "say", "api", "epochs move without facts")
+    assert "It wakes two." in out, out
+    got("two", "one (Claude Code) in channel api (2 members).")
+    huddle("two", "channel", "mute", "api")
+    assert ", muted" in view("api") and "Muted, does not get it: two." in huddle("one", "say", "api", "secret")
+    out = huddle("boss", "say", "api", "freeze at noon")
+    assert "one" in out and "Muted, does not get it: two." in out, out
+    got("one", "boss, the main agent, in channel api")
+    never("two", "freeze at noon", 4)
+    assert "- boss: freeze at noon" in view("api", "two") and "secret" in view("api", "two")
+    assert "you are not in chat" in huddle("one", "say", "chat", "x", ok=False)
+    huddle("two", "channel", "unmute", "api")
 
-    step("pins belong to their author and the main agent")
-    assert "only gc and the main agent" in huddle("idx", "channel", "pin", "wal", "--remove", "1", ok=False)
-    huddle("idx", "channel", "pin", "wal", "second")
-    huddle("boss", "channel", "pin", "wal", "--remove", "1")
-    assert huddle("gc", "channel", "pin", "wal") == "Pin 2 (idx): second"
+    step("the goal is the main agent's; a new one reaches those who muted the channel, too")
+    huddle("two", "channel", "mute", "api")
+    assert "only the main agent sets" in huddle("one", "channel", "goal", "api", "--set", "mine", ok=False)
+    assert "only the main agent gives" in huddle("one", "channel", "new", "x", "--goal", "mine", ok=False)
+    assert "has no goal" in huddle("boss", "channel", "goal", "general", "--set", "x", ok=False)
+    huddle("boss", "channel", "goal", "api", "--set", "ship v4")
+    for m in ("one", "two"):
+        got(m, "boss set the goal: ship v4")
+    assert huddle("one", "channel", "goal", "api") == "ship v4"
 
-    step("text that looks like flags stays text; a wrong flag is refused")
-    huddle("idx", "channel", "pin", "wal", "--replace", "2", "Use", "-n", "5", "retries")
-    assert huddle("gc", "channel", "pin", "wal") == "Pin 2 (idx): Use -n 5 retries"
-    huddle("idx", "channel", "pin", "wal", "--replace=2", "-", text="from stdin")
-    assert "from stdin" in huddle("gc", "channel", "pin", "wal")
-    huddle("idx", "channel", "pin", "wal", "- flag last", "--replace", "2")
-    assert huddle("gc", "channel", "pin", "wal") == "Pin 2 (idx): - flag last"
-    assert "unknown flag" in huddle("boss", "swarm", "new", "x", "--set", "y", ok=False)
+    step("a channel with a goal keeps its agents, one without is theirs")
+    assert "stay until the main agent archives it" in huddle("one", "channel", "leave", "api", ok=False)
+    assert "only the main agent archives it" in huddle("one", "channel", "archive", "api", ok=False)
+    assert "everyone stays" in huddle("one", "channel", "leave", "general", ok=False)
+    huddle("two", "channel", "invite", "chat", "one")
+    got("one", "invites you to channel chat")
+    huddle("one", "channel", "join", "chat")
+    huddle("two", "channel", "leave", "chat")
+    huddle("one", "channel", "archive", "chat")
+    assert "chat is archived" in huddle("one", "say", "chat", "x", ok=False) and "chat  [1 agent, archived]" in huddle("boss", "channel")
+    huddle("one", "channel", "unarchive", "chat")
 
-    step("archiving")
-    huddle("idx", "channel", "archive", "wal")
-    assert "wal" not in huddle("gc", "channel", "ls").replace("general", "")
-    assert "archived" in huddle("gc", "say", "wal", "x", ok=False)
-    assert "archived" in huddle("gc", "channel", "invite", "wal", "redis", ok=False)
-    huddle("gc", "channel", "unarchive", "wal")
+    step("pins belong to their author and the main agent; text that looks like flags stays text")
+    huddle("one", "channel", "pin", "api", "one writer")
+    assert "only one and the main agent" in huddle("two", "channel", "pin", "api", "--remove", "1", ok=False)
+    huddle("one", "channel", "pin", "api", "--replace", "1", "Use", "-n", "5", "retries")
+    assert "Pin 1 (one): Use -n 5 retries" in view("api")
+    huddle("one", "channel", "pin", "api", "--replace=1", "-", text="from stdin")
+    assert "Pin 1 (one): from stdin" in view("api")
+    huddle("boss", "channel", "pin", "api", "--remove", "1")
+    assert "unknown flag" in huddle("boss", "channel", "new", "y", "--pin", "z", ok=False)
+    assert "cannot be a channel's name" in huddle("boss", "channel", "new", "archive", ok=False)
 
-    step("the goal: its creator and the main agent set it, everyone hears of it")
-    huddle("redis", "channel", "mute", "general")
-    assert "only idx and boss" in huddle("gc", "swarm", "goal", "--set", "mine", ok=False)
-    huddle("boss", "swarm", "goal", "idx", "--set", "one storage format")
-    for m in ("idx", "gc", "redis"):
-        assert "from boss" in got(m, "one storage format")
+
+def quiet():
+    work("api", "ship v3", "one", "two")
+    work("docs", "write it up", "three")
+    step("a channel is quiet on its own: one is told while the other works")
+    before = len(notes("main"))
+    huddle("boss", "send", "three", text="!sleep 22\n!answer docs at last")
+    out = huddle("boss", "send", "one", text="!sleep 1\n!answer api again")
+    assert "channel api is quiet" in out and "huddle wait one" in out, out
+    r = report("api", before, "api again")
+    assert "Its goal: ship v3" in r and "docs at last" not in r and "two is up" not in r, r
+    assert turn("three")["status"] == "running"
+    report("docs", before, "docs at last")
+
+    step("one agent in two channels: a turn counts for the channel it is done for")
+    huddle("boss", "channel", "invite", "docs", "one")
+    got("one", "invites you to channel docs")
+    huddle("one", "channel", "join", "docs")
+    rest("one", "two", "three")
+    before = len(notes("main"))
+    huddle("boss", "say", "docs", "!sleep 16\n!answer for docs")
+    got("one", "for docs")
+    assert counts("one") == ["docs"], counts("one")
+    huddle("boss", "send", "two", text="!answer two for api")
+    r = report("api", before, "two for api", 14)
+    assert "for docs" not in r and turn("one")["status"] == "running", r
+    r = report("docs", before, "for docs")
+    assert "two for api" not in r and "one (Claude Code)" in r and "three (Claude Code)" in r, r
+
+
+def reads():
+    work("api", "ship v3", "one", "two")
+    work("docs", "write it up", "three")
+    huddle("boss", "channel", "invite", "docs", "one")
+    got("one", "invites you to channel docs")
+    huddle("one", "channel", "join", "docs")
+    step("what an agent reads in the middle of a turn makes the turn count for that channel")
+    rest("one", "two", "three")
+    before = len(notes("main"))
+    huddle("boss", "say", "api", "!sleep 5\n!sh huddle inbox\n!sleep 9\n!answer both")
+    got("one", "huddle inbox")
+    huddle("boss", "say", "docs", "look at the index")
+    wait("inbox", lambda: [n for n in notes("one", "ran") if "look at the index" in n])
+    assert counts("one") == ["api", "docs"], counts("one")
+    time.sleep(6)
+    assert not [p for p in notes("main")[before:] if "channel docs is quiet" in p], "docs was quiet too early"
+    wait("both told", lambda: [p for p in notes("main")[before:] if "both" in p])
+    time.sleep(7)
+    told = [p for p in notes("main")[before:] if "one (Claude Code)" in p and "both" in p]
+    assert len(told) == 1, told
+
+    step("a private message counts for the work both share, one between strangers for none")
+    rest("one", "two", "three")
+    out = huddle("two", "tell", "one", "!sleep 4")
+    assert "It is idle: this starts its turn" in out, out
+    got("one", "private message from two")
+    assert counts("one") == ["api"], counts("one")
+    assert "It is working: it gets this when its turn ends" in huddle("two", "tell", "one", "later")
+    huddle("two", "tell", "three", "hello stranger")
+    got("three", "hello stranger")
+    assert counts("three") == [], counts("three")
+
+
+def waits():
+    work("api", "ship v3", "one", "two")
+    step("wait is for one agent alone, and what it showed is not told again")
+    rest("one", "two")
+    before = len(notes("main"))
+    huddle("boss", "send", "two", text="!sleep 12\n!answer slow one")
+    huddle("boss", "send", "one", text="!sleep 2\n!answer quick one")
+    t = time.time()
+    assert "quick one" in huddle("boss", "wait", "one") and time.time() - t < 9, time.time() - t
+    r = report("api", before, "slow one")
+    assert "quick one" not in r, r
+
+    step("a helper's work counts for what it helps with, and so does what comes of it")
+    rest("one", "two")
+    before = len(notes("main"))
+    huddle("boss", "send", "two", text="!sh printf '!sleep 9\\n!answer aid done' | huddle spawn claude -n aid\n!answer not yet")
+    assert "You are in channel api." in got("aid", "Your task, from two")
+    assert counts("aid") == ["api"], counts("aid")
+    r = report("api", before, "two (Claude Code)")
+    assert "not yet" not in r and "turn " in r, r
+    assert any("aid done" in p for p in notes("two"))
+
+
+def finish():
+    work("api", "ship v3", "one", "two")
+    step("archived in the middle of a turn: its answer still comes; the agents stay")
+    rest("one", "two")
+    before = len(notes("main"))
+    huddle("boss", "send", "one", text="!sleep 8\n!answer just in time")
+    got("one", "just in time")
+    out = huddle("boss", "channel", "archive", "api")
+    assert "Still working for it: one" in out and "Its agents are still there" in out, out
+    got("main", "just in time")
+    assert not [p for p in notes("main")[before:] if "channel api is quiet" in p]
+    assert "one" in huddle("boss", "send", "one", text="!answer still know it")
+
+    step("archived before it was told: it is told then")
+    work("next", "ship v4")
+    huddle("boss", "channel", "invite", "next", "two")
+    got("two", "invites you to channel next")
+    huddle("two", "channel", "join", "next")
+    rest("one", "two")
+    huddle("boss", "send", "two", text="!answer hurry")
+    wait("hurried", lambda: turn("two").get("status") == "done" and "hurry" in Path(turn("two")["result"]).read_text())
+    wait("held", lambda: next(c for c in saved()["channels"] if c["name"] == "next")["unreported"])
+    huddle("boss", "channel", "archive", "next")
+    late = got("main", "hurry", 10)
+    assert "channel next is archived." in late, late
+
+
+def reach():
+    work("api", "ship v3", "one", "two")
+    step("who can reach the main agent")
+    huddle("one", "spawn", "claude", "-n", "sub", text="!sleep 1")
+    got("sub", "Your task, from one")
+    assert "you were started by one" in huddle("sub", "tell", "main", "hey", ok=False)
+    huddle("one", "tell", "main", "which format wins?")
+    got("main", "private message from one (Claude Code), your subagent")
+    assert "cannot wait" in huddle("one", "ask", "two", "x", ok=False)
+    huddle("boss", "tell", "sub", "!answer sub heard you")
+    got("main", "sub heard you")
+
+    step("a dialog goes to whoever started the agent, and is in the report")
+    work("last", "ship v5")
+    huddle("boss", "spawn", "claude", "-n", "asks", "--in", "last", text="!block\n!answer went on")
+    got("main", "subagent asks is blocked at a dialog")
+    assert "At a dialog: asks." in report("last", 0, "At a dialog")
+    huddle("boss", "answer", "asks", "1")
+    report("last", 0, "went on")
+
+    step("whoever takes over hears of the agents of one that ended")
+    rest("one", "sub")
+    huddle("one", "send", "sub", text="!sleep 9\n!answer swept")
+    assert "started by it: sub" in huddle("boss", "destroy", "one")
+    assert "sub (Claude Code)" in got("main", "swept")
+    assert "huddle channel archive" in huddle("boss", "close", "two", ok=False)
 
 
 def life():
-    team()
-    huddle("gc", "channel", "new", "wal")
-    huddle("idx", "channel", "join", "wal")
-
-    step("who can reach the main agent")
-    assert "you were started by idx" in huddle("gc", "tell", "main", "hey", ok=False)
-    huddle("idx", "tell", "main", "which format wins?")
-    assert "private message from idx (Claude Code), your subagent in swarm idx" in got("main", "which format wins?")
-    assert "cannot wait" in huddle("idx", "ask", "gc", "x", ok=False)
-
-    step("a dialog goes to whoever started the agent, and is in the report")
-    all_idle("idx")
-    huddle("idx", "send", "gc", "--no-wait", text="!block")
-    got("idx", "subagent gc is blocked at a dialog")
-    assert "At a dialog: gc." in wait("report", lambda: next((p for p in notes("main") if "At a dialog" in p), None))
-    huddle("boss", "answer", "gc", "1")
-    wait("gc goes on", lambda: notes("gc", "key"))
-    all_idle("idx")
-
-    step("the swarm outlives the daemon, with its channels")
+    work("api", "ship v3", "one", "two")
+    step("the daemon restarts in the middle of a turn: what it counts for is kept")
+    before = len(notes("main"))
+    huddle("boss", "send", "one", text="!sleep 9\n!answer over the restart")
+    got("one", "over the restart")
     sessions = sh("herdr", "session", "list")
-    os.kill(daemon_pid(), 15)
-    time.sleep(2)
+    os.kill(daemon_pid(), 9)
+    time.sleep(1)
     assert sh("herdr", "session", "list") == sessions
-    assert set(states("idx")) == {"idx", "gc", "redis"}
-    huddle("gc", "say", "wal", "after the restart")
-    got("idx", "after the restart")
+    assert counts("one") == ["api"]
+    sh("huddle", "status")
+    report("api", before, "over the restart")
+    huddle("one", "say", "api", "after the restart")
+    got("two", "after the restart")
 
-    step("whoever takes over hears of the agents of one that ended")
-    all_idle("idx")
-    huddle("gc", "spawn", "claude", "-n", "sweep", "--no-wait", text="!sleep 12\n!answer swept")
-    got("sweep", "Your task, from gc")
-    out = huddle("idx", "destroy", "gc")
-    assert "started by it: sweep" in out, out
-    assert "sweep  [claude, working]  from idx" in huddle(None, "swarm", "ls", "idx")
-    got("idx", "subagent sweep (claude) turn 1: done")
-
-    all_idle("idx")
-    step("closing the swarm leaves the main agent's own subagent")
-    out = huddle("boss", "swarm", "destroy", "idx")
-    assert "idx still runs as your subagent" in out, out
-    assert "huddle-idx" not in sh("herdr", "session", "list")
-    assert huddle(None, "swarm", "ls") == "(no swarms)"
-    assert "again" in huddle("boss", "send", "idx", text="!answer again")
-    assert not list((T / "cfg/swarms").iterdir())
-
-
-
-def alone():
-    step("two agents started at the same moment make one swarm")
-    huddle("boss", "spawn", "claude", "-n", "idx", text="!answer hello")
-    session, pane_id = pane("idx")
-    env = {**ENV, "HERDR_PANE_ID": pane_id, "HUDDLE_HERDR_SESSION": session}
-    both = [subprocess.Popen(["huddle", "spawn", "claude", "-n", n, "--no-wait", "!sleep 1"], env=env,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for n in ("a", "b")]
-    assert [p.wait() for p in both] == [0, 0]
-    assert len(json.loads(sh("herdr", "session", "list", "--json"))["sessions"]) == 3  # default, t, huddle-idx
-    assert set(states("idx")) == {"idx", "a", "b"}
-    got("main", "swarm idx is quiet")
-
-    step("an agent that goes on by itself: the main agent hears its last word")
-    before = len(notes("main"))
-    sh("herdr", "--session", session, "pane", "send-keys", pane_id, "ctrl+g")
-    report = wait("second report", lambda: next((p for p in notes("main")[before:] if "is quiet" in p), None))
-    assert "went on by myself" in report, report
-
-    step("what an agent said last is not lost when it ends")
-    before = len(notes("main"))
-    huddle("boss", "send", "idx", "--no-wait", text="!sleep 1\n!answer famous last words")
-    wait("held", lambda: json.loads((T / "cfg/swarms/boss~idx/swarm.json").read_text())["unreported"])
-    for n in ("a", "b", "idx"):
-        sh("herdr", "--session", pane(n)[0], "pane", "close", pane(n)[1])
-    wait("last words", lambda: any("famous last words" in p for p in notes("main")[before:]))
-    wait("no swarm", lambda: huddle(None, "swarm", "ls") == "(no swarms)")
-
-
-def gone():
-    team()
-    step("an agent whose CLI ends in the middle of a turn, and one that ends idle")
-    huddle("idx", "send", "gc", "--no-wait", text="!exit")
-    got("idx", "subagent gc (claude) turn 2: exited")
-    wait("gc out", lambda: "gc" not in states("idx"))
-    session, pane_id = pane("redis")
-    sh("herdr", "--session", session, "pane", "close", pane_id)
-    got("idx", "subagent redis ended")
-    assert set(states("idx")) == {"idx"}, states("idx")
-    got("main", "swarm idx is quiet")
-    step("a swarm ends with its last agent")
-    huddle("boss", "destroy", "idx")
-    wait("no swarm", lambda: huddle(None, "swarm", "ls") == "(no swarms)")
-    wait("its session deleted", lambda: "huddle-idx" not in sh("herdr", "session", "list"), 15)
-
-
-def formed():
-    step("a swarm the main agent forms, with a goal and a running subagent added")
-    huddle("boss", "swarm", "new", "api", "ship v3")
-    for n in ("one", "two"):
-        huddle("boss", "spawn", "claude", "-n", n, "--in", "api", "--no-wait", text=f"!sleep 2\n!answer {n} is done")
-    both = got("one", "Your task, from boss"), got("two", "Your task, from boss")
-    assert "Its goal, from boss:\nship v3" in both[1], both
-    # Started one right after the other, each knows of the other.
-    assert "- two (Claude Code): !sleep 2 !answer two is done" in both[0] and "- one (" in both[1], both
-    huddle("boss", "spawn", "claude", "-n", "idx", text="!answer hello")
-    huddle("boss", "swarm", "add", "api", "idx")
-    assert "You are in swarm api" in got("idx", "You are in swarm api")
-    before = len(notes("main"))
-    report = wait("report", lambda: next((p for p in notes("main")[before - 1:] if "swarm api is quiet" in p), None))
-    assert "one is done" in report and "two is done" in report, report
-
-    step("work given in a swarm runs in the background; wait is for one agent alone")
-    before = len(notes("main"))
-    t = time.time()
-    out = huddle("boss", "spawn", "claude", "-n", "slow", "--in", "api", text="!sleep 14\n!answer slow is done")
-    out += huddle("boss", "send", "one", text="!sleep 3\n!answer one again")
-    assert time.time() - t < 3 and out.count("Once your turn has ended") == 2 and "huddle wait one" in out, out
-    out = huddle("boss", "wait", "one")
-    assert "one again" in out and time.time() - t < 12, (out, time.time() - t)
-    report = wait("report", lambda: next((p for p in notes("main")[before:] if "swarm api is quiet" in p), None))
-    assert "slow is done" in report and "one again" not in report, report  # the wait has shown that one
-
-    step("the main agent can message its subagents, in a swarm or not")
-    before = len(notes("main"))
-    huddle("boss", "tell", "one", "!answer heard you")
-    assert "message from boss, your main agent." in got("one", "heard you")
-    wait("its answer", lambda: any("heard you" in p and "is quiet" in p for p in notes("main")[before:]))
-    huddle("boss", "spawn", "claude", "-n", "plain", text="!answer hello")
-    huddle("boss", "tell", "plain", "!answer plain heard you")
-    assert "Your final message goes back to it." in got("plain", "plain heard you")
-    got("main", "subagent plain (claude) turn 2: done")
-
-
-def back():
-    huddle("boss", "swarm", "new", "api")
-    for n in ("one", "two", "three"):
-        huddle("boss", "spawn", "claude", "-n", n, "--in", "api", "--no-wait", text="!sleep 1")
-    got("main", "swarm api is quiet")
-
-    step("an agent the main agent started: its dialog and its end are told at once")
-    huddle("boss", "send", "one", "--no-wait", text="!block")
-    huddle("boss", "send", "two", "--no-wait", text="!sleep 25\n!answer slow")
-    got("main", "subagent one is blocked at a dialog")
-    huddle("boss", "answer", "one", "1")
-    huddle("boss", "send", "three", "--no-wait", text="!exit")
-    end = got("main", "subagent three (claude) turn 2: exited")
-    assert "The CLI exited" in end, end
-    assert not [p for p in notes("main") if "slow" in p]
-
-    step("a swarm whose main agent is gone waits for it, and goes back to its name")
+    step("the main agent goes and comes back to its name")
+    huddle("boss", "send", "two", text="!sleep 9\n!answer slow")
     sh("herdr", "--session", "t", "pane", "close", pane("boss")[1])
-    wait("boss gone", lambda: "gets the swarm back" in huddle(None, "swarm", "ls", "api"))
-    all_idle("api")
+    wait("boss gone", lambda: "gets these back" in huddle(None, "channel"))
+    rest("two")
     sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
     p = json.loads(sh("herdr", "--session", "t", "pane", "list"))["result"]["panes"][-1]["pane_id"]
     sh("herdr", "--session", "t", "agent", "start", "boss2", "--kind", "claude", "--pane", p, "--timeout", "30000")
     sh("huddle", "agents")
-    env = {**ENV, "HERDR_PANE_ID": p, "HUDDLE_HERDR_SESSION": "t"}
     before = len(notes("main"))
-    sh("huddle", "me", "--name", "boss", "--doing", "testing", env=env)
-    report = wait("what it missed", lambda: next((x for x in notes("main")[before:] if "slow" in x), None))
-    assert "swarm api is quiet" in report, report
-    assert "one" in huddle("boss", "swarm", "ls")
-    huddle(None, "swarm", "new", "x", ok=False)
+    sh("huddle", "me", "--name", "boss", "--doing", "testing", env={**ENV, "HERDR_PANE_ID": p, "HUDDLE_HERDR_SESSION": "t"})
+    report("api", before, "slow")
 
-    step("another main agent may use the same names, and one name for two agents is refused")
+
+def apart():
+    work("api", "ship v3", "one", "two")
+    huddle("one", "say", "api", "after the restart")
+    step("another main agent has its own channels; one name for two agents is refused")
     sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
     q = json.loads(sh("herdr", "--session", "t", "pane", "list"))["result"]["panes"][-1]["pane_id"]
     sh("herdr", "--session", "t", "agent", "start", "other", "--kind", "claude", "--pane", q, "--timeout", "30000")
     sh("huddle", "agents")
-    sh("huddle", "me", "--name", "one", "--doing", "testing", env={**ENV, "HERDR_PANE_ID": q, "HUDDLE_HERDR_SESSION": "t"})
     other = {**ENV, "HERDR_PANE_ID": q, "HUDDLE_HERDR_SESSION": "t"}
-    sh("huddle", "swarm", "new", "api", env=other)
-    assert "you have a swarm api already" in sh("huddle", "swarm", "new", "api", env=other, ok=False)
-    assert "name one of these swarms: boss/api, one/api" in huddle(None, "swarm", "destroy", "api", ok=False)
-    assert "main agent one" in huddle(None, "swarm", "ls", "one/api")
-    out = huddle("boss", "tell", "one", "hi", ok=False)
-    assert "huddle tell boss/one" in out, out
+    sh("huddle", "me", "--name", "one", "--doing", "testing", env=other)
+    sh("huddle", "channel", "new", "api", "--goal", "other things", env=other)
+    assert "ship v3" in huddle("boss", "channel") and "other things" not in huddle("boss", "channel")
+    assert "add --of with one of: boss, one" in huddle(None, "channel", "api", ok=False)
+    assert "other things" in huddle(None, "channel", "api", "--of", "one")
+    assert "huddle tell boss/one" in huddle("boss", "tell", "one", "hi", ok=False)
     huddle("boss", "tell", "boss/one", "by its full name")
     got("one", "by its full name")
-    sh("huddle", "swarm", "destroy", "api", env=other)
-    assert "boss" in huddle(None, "swarm", "ls", "api")
 
-    step("destroy says what it means")
-    assert "close is now called destroy" in huddle("boss", "close", "two", ok=False)
+    step("the last agent goes: the herdr session ends, the channels stay for the next")
+    huddle("boss", "destroy", "one")
+    huddle("boss", "destroy", "two")
+    wait("no session", lambda: "huddle-boss" not in sh("herdr", "session", "list"), 20)
+    assert "api  [0 agents]" in huddle("boss", "channel") and "after the restart" in view("api", "boss")
+    huddle("boss", "spawn", "claude", "-n", "new", "--in", "api", text="!answer here")
+    assert "after the restart" in got("new", "Your task, from boss")
 
-    step("no more swarms than allowed; a destroyed one makes room")
-    for n in ("s2", "s3", "s4"):
-        huddle("boss", "swarm", "new", n)
-    assert "4 swarms are live" in huddle("boss", "swarm", "new", "s5", ok=False)
-    for n in ("s2", "s3", "s4"):
-        huddle("boss" if n != "s4" else None, "swarm", "destroy", n)
-    got("main", "The user destroyed swarm s4")
-
-    step("uninstalling huddle ends its swarms")
-    out = sh("huddle", "uninstall", "--yes")
-    assert "herdr sessions huddle-api" in out, out
-    assert "huddle-api" not in sh("herdr", "session", "list")
+    step("only the user ends all agents at once; uninstalling does as well")
+    assert "only the user" in huddle("boss", "destroy", "--all", "boss", ok=False)
+    assert "Destroyed 1 agent: new" in huddle(None, "destroy", "--all", "boss")
+    got("main", "The user destroyed all agents")
+    huddle("boss", "channel", "new", "api", "--goal", "again")
+    huddle("boss", "spawn", "claude", "-n", "new", "--in", "api", text="!answer here")
+    assert "huddle-boss" in sh("herdr", "session", "list")
+    assert "herdr sessions huddle-boss" in sh("huddle", "uninstall", "--yes")
+    assert "huddle-boss" not in sh("herdr", "session", "list")
 
 
+def edges():
+    step("two agents started at the same moment share one session")
+    huddle("boss", "spawn", "claude", "-n", "idx", text="!answer hello")
+    session, pane_id = pane("idx")
+    env = {**ENV, "HERDR_PANE_ID": pane_id, "HUDDLE_HERDR_SESSION": session}
+    both = [subprocess.Popen(["huddle", "spawn", "claude", "-n", n, "!sleep 1"], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for n in ("a", "b")]
+    assert [p.wait() for p in both] == [0, 0]
+    assert len(json.loads(sh("herdr", "session", "list", "--json"))["sessions"]) == 3  # default, t, huddle-boss
+    got("a", "Your task"), got("b", "Your task")
 
-def many():
-    huddle("boss", "swarm", "new", "api")
-    huddle("boss", "spawn", "claude", "-n", "one", "--in", "api", "--no-wait", text="!sleep 1")
-    got("one", "Your task, from boss")
+    step("an agent that goes on by itself: the main agent hears its last word")
+    work("api", "ship v3", "one")
+    rest("one")
+    before = len(notes("main"))
+    session, pane_id = pane("one")
+    sh("herdr", "--session", session, "pane", "send-keys", pane_id, "ctrl+g")
+    assert "went on by myself" in report("api", before)
 
-    step(f"{SIZE} agents")
-    have = len(states("api"))
-    t = time.time()
-    for i in range(have, SIZE):
-        huddle("one", "spawn", "claude", "-n", f"m{i}", "--no-wait", text="!sleep 1")
-    wait("all up", lambda: list(states("api").values()).count("idle") == SIZE, 400)
-    print(f"  {SIZE - have} more agents started and idle after {time.time() - t:.0f}s")
-    if SIZE >= 32:
-        assert "has 32 agents, the most" in huddle("one", "spawn", "claude", "-n", "extra", "--no-wait", text="x", ok=False)
-    t = time.time()
-    huddle("one", "say", "general", "to all of you")
-    wait("everyone hears", lambda: len({n for n in states("api") if [p for p in notes(n) if "to all of you" in p]}) >= SIZE - 1, 200)
-    print(f"  one word reached {SIZE - 1} agents in {time.time() - t:.1f}s")
-    for cmd in (("peers",), ("swarm", "ls")):
-        t = time.time()
-        huddle("one", *cmd)
-        print(f"  huddle {' '.join(cmd)}: {time.time() - t:.2f}s")
-    all_idle("api")
+    step("what an agent said last is not lost when it ends")
+    before = len(notes("main"))
+    huddle("boss", "send", "one", text="!answer famous last words")
+    wait("held", lambda: next(c for c in saved()["channels"] if c["name"] == "api")["unreported"])
+    sh("herdr", "--session", session, "pane", "close", pane_id)
+    report("api", before, "famous last words")
+
+    step("an agent whose CLI ends in the middle of a turn, and one that ends idle")
+    huddle("idx", "send", "a", text="!exit")
+    end = got("idx", "subagent a (claude) turn 2: exited")
+    assert "The CLI exited" in end, end
+    rest("b")
+    sh("herdr", "--session", pane("b")[0], "pane", "close", pane("b")[1])
+    got("idx", "subagent b ended")
 
 
 def crash():
-    huddle("boss", "swarm", "new", "api")
+    huddle("boss", "channel", "new", "api", "--goal", "ship v3")
     step("what is said and set while an agent starts reaches it")
-    huddle("boss", "spawn", "claude", "-n", "one", "--in", "api", "--no-wait", text="!sleep 1")
-    huddle("boss", "swarm", "goal", "api", "--set", "changed at once")
+    huddle("boss", "spawn", "claude", "-n", "one", "--in", "api", text="!sleep 1")
+    huddle("boss", "channel", "goal", "api", "--set", "changed at once")
     assert "changed at once" in got("one", "Your task, from boss")
 
     step("the daemon restarts while an agent starts")
-    huddle("boss", "spawn", "claude", "-n", "two", "--in", "api", "--no-wait", text="!answer two is here")
+    huddle("boss", "spawn", "claude", "-n", "two", "--in", "api", text="!answer two is here")
     os.kill(daemon_pid(), 9)
     time.sleep(1)
-    wait("two is settled", lambda: states("api").get("two") in (None, "idle"), 60)
+    wait("two is settled", lambda: "two (Claude Code)" not in view("api") or "[idle" in view("api").split("two (Claude Code)")[1][:60], 60)
     wait("it is told", lambda: any("two" in p.split("[huddle]")[-1] for p in notes("main")))
 
-    step("the swarm's herdr session dies in the middle of a turn")
-    huddle("boss", "send", "one", "--no-wait", text="!sleep 300")
+    step("the herdr session dies in the middle of a turn; the channel stays")
+    huddle("boss", "send", "one", text="!sleep 300")
     got("one", "!sleep 300")
-    server = subprocess.run(["pgrep", "-f", "--", "--session huddle-api server"], capture_output=True, text=True).stdout.split()
+    server = subprocess.run(["pgrep", "-f", "--", "--session huddle-boss server"], capture_output=True, text=True).stdout.split()
     mine = [p for p in server if str(T) in subprocess.run(["ps", "eww", "-p", p], capture_output=True, text=True).stdout]
     assert len(mine) == 1, (server, mine)
     os.kill(int(mine[0]), 9)
-    end = got("main", "subagent one (claude) turn 2: exited", 60)
-    assert "The CLI exited" in end
-    wait("no swarm", lambda: huddle(None, "swarm", "ls") == "(no swarms)", 40)
+    assert "The CLI exited" in got("main", "subagent one (claude) turn 2: exited", 60)
+    wait("nobody left", lambda: "api  [0 agents]" in huddle(None, "channel"), 40)
+    huddle("boss", "spawn", "claude", "-n", "three", "--in", "api", text="!answer on we go")
+    report("api", 0, "on we go")
 
 
-PARTS = {"grow": grow, "channels": channels, "life": life, "alone": alone, "gone": gone, "formed": formed, "back": back, "crash": crash, "many": many}
+def many():
+    huddle("boss", "channel", "new", "api", "--goal", "fill it")
+    huddle("boss", "spawn", "claude", "-n", "one", "--in", "api", text="!sleep 1")
+    got("one", "Your task, from boss")
+    step(f"{SIZE} agents")
+    t = time.time()
+    for i in range(1, SIZE):
+        huddle("one", "spawn", "claude", "-n", f"m{i}", text="!sleep 1")
+    here = lambda word: len(re.findall(r"^- \S+ \(Claude Code\).*\[" + word, view("api"), re.M))
+    wait("all up", lambda: here("idle") == SIZE, 400)
+    print(f"  {SIZE - 1} more agents started and idle after {time.time() - t:.0f}s")
+    if SIZE >= 32:
+        assert "32 agents, the most" in huddle("one", "spawn", "claude", "-n", "extra", text="x", ok=False)
+    t = time.time()
+    huddle("one", "say", "api", "to all of you")
+    wait("everyone hears", lambda: len({n for n in [f"m{i}" for i in range(1, SIZE)] if [p for p in notes(n) if "to all of you" in p]}) == SIZE - 1, 200)
+    print(f"  one word reached {SIZE - 1} agents in {time.time() - t:.1f}s")
+    for cmd in (("channel",), ("channel", "api"), ("channel", "general")):
+        t = time.time()
+        huddle("one", *cmd)
+        print(f"  huddle {' '.join(cmd)}: {time.time() - t:.2f}s")
+
+
+PARTS = {f.__name__: f for f in (grow, channels, quiet, reads, waits, finish, reach, life, apart, edges, crash, many)}
 
 
 def run_part(name):
@@ -527,10 +598,17 @@ def main():
                                 stderr=subprocess.STDOUT, text=True) for p in wanted}
     shutil.rmtree(T, ignore_errors=True)
     failed = []
-    for name, r in runs.items():
+
+    def show(name, r):
         out = r.communicate()[0]
-        print(f"== {name}\n{out}", flush=True)
-        failed += [name] if r.returncode else []
+        failed.extend([name] if r.returncode else [])
+        print(f"== {name}, {time.time() - t:.0f}s\n{out}", flush=True)
+
+    readers = [threading.Thread(target=show, args=run) for run in runs.items()]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join()
     print(f"{len(runs) - len(failed)} of {len(runs)} parts passed in {time.time() - t:.0f}s", *failed)
     sys.exit(bool(failed))
 

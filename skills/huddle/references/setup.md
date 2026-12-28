@@ -96,7 +96,7 @@ Create `agents.json` alongside `agents.toml`, preserving the profile order.
 
 ```json
 {
-  "limits": {"max_children": 4, "max_subagents": 10, "max_swarms": 4, "max_swarm_agents": 32},
+  "limits": {"max_children": 4, "max_subagents": 10, "max_swarm_agents": 32},
   "main": {"kimi": {"args": ["-y"]}},
   "profiles": [
     {"name": "claude", "kind": "claude", "args": ["--permission-mode", "auto"],

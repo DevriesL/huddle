@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 pub const KINDS: &[&str] = &["claude", "codex", "kimi", "grok", "agy", "qodercli", "pi"];
 pub const DEFAULT_MAX_CHILDREN: i64 = 4;
 pub const DEFAULT_MAX_SUBAGENTS: i64 = 10;
-pub const DEFAULT_MAX_SWARMS: i64 = 4;
 pub const DEFAULT_MAX_SWARM_AGENTS: i64 = 32;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -40,7 +39,6 @@ impl Profile {
 pub struct Limits {
     pub max_children: i64,
     pub max_subagents: i64,
-    pub max_swarms: i64,
     pub max_swarm_agents: i64,
 }
 
@@ -121,7 +119,6 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
     let mut limits = Limits {
         max_children: DEFAULT_MAX_CHILDREN,
         max_subagents: DEFAULT_MAX_SUBAGENTS,
-        max_swarms: DEFAULT_MAX_SWARMS,
         max_swarm_agents: DEFAULT_MAX_SWARM_AGENTS,
     };
     if let Some(val) = root.get("limits") {
@@ -133,9 +130,6 @@ pub fn load_file(path: &Path) -> Result<Config, String> {
         }
         if let Some(v) = obj.get("max_subagents") {
             limits.max_subagents = expect_i64(v, path, "limits.max_subagents")?;
-        }
-        if let Some(v) = obj.get("max_swarms") {
-            limits.max_swarms = expect_i64(v, path, "limits.max_swarms")?;
         }
         if let Some(v) = obj.get("max_swarm_agents") {
             limits.max_swarm_agents = expect_i64(v, path, "limits.max_swarm_agents")?;

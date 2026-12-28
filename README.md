@@ -148,12 +148,15 @@ install need a restart.
 - **Subagents** appear under their parent in herdr-app's agents list (in
   herdr, as tabs named `name ← parent`). You can watch or type into them.
   When a main agent ends, its subagents end too.
-- **Swarms** are teams of agents that agents started. Each runs in a herdr
-  session of its own in the background, so your sidebar stays yours, and your
-  main agent can keep talking to you. Look in with `huddle swarm ls` and
-  `herdr session attach <session>`. A swarm needs herdr, also when you work in
-  herdr-app. It survives a restart of its main agent, which gets it back with
-  its name; `huddle swarm destroy` ends it for good.
+- **Swarm and channels.** The agents that work for one main agent in the
+  background are its swarm. A piece of work is a channel with a goal, where they
+  see each other and talk; your main agent hears back when a channel falls
+  quiet, and closes the work by archiving the channel, which keeps the agents
+  and what they know. The swarm runs in a herdr session of its own, so your
+  sidebar stays yours, and your main agent can keep talking to you. Look in with
+  `huddle channel` and `herdr session attach <session>`. It needs herdr, also
+  when you work in herdr-app, and survives a restart of its main agent, which
+  gets it back with its name; `huddle destroy --all <main agent>` ends it.
 - **Messages never interrupt you.** A message for an agent waits until it is
   free and you are not typing into it. An agent busy for a long time hears
   of what waits whenever it runs a huddle command, and can read it at once
@@ -189,8 +192,8 @@ runs without stopping, and the CLI's own reviewer judges risky actions (Kimi,
 which has no reviewer, asks). Edit `agents.json` in `%APPDATA%\huddle` on
 Windows or `~/.config/huddle` on macOS and Linux to change them, add your
 own (for example a Codex profile on a specific model and reasoning effort), or
-change the limits (by default 4 live subagents per agent, 10 in total, plus 4
-swarms of up to 32 agents; set `max_subagents` to 0 for no total limit). Each
+change the limits (by default 4 live subagents per agent, 10 in total, plus
+32 in channels; set `max_subagents` to 0 for no total limit). Each
 agent is a running CLI and takes a few hundred megabytes of memory or more. `huddle profiles` shows what your
 agents see.
 
@@ -201,8 +204,9 @@ You rarely need these; they are what your agents run.
 ```bash
 huddle peers                   # main agents in this session (every session when run outside herdr-app and herdr)
 huddle rename api-claude auth  # give a main agent a better name
-huddle swarm ls                # swarms: their agents, channels and herdr sessions
-huddle swarm destroy storage   # end a swarm for good, with every agent in it
+huddle channel                 # the channels your main agents have open, and the herdr session of each swarm
+huddle channel rows            # one of them: goal, pins, agents, what was said
+huddle destroy --all api-claude   # end all background agents of a main agent for good
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
 huddle update                  # download and install the latest release
@@ -213,7 +217,7 @@ huddle uninstall               # undo the install (--purge also removes profiles
 ```
 
 Agents use `huddle me`, `ask`, `tell`, `reply`, `inbox`, `spawn`, `send`,
-`wait`, `result`, `steer`, `stop`, `destroy`, `ls`, `peek`, `answer`, `swarm`,
+`wait`, `result`, `steer`, `stop`, `destroy`, `ls`, `peek`, `answer`,
 `channel` and `say`; see
 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md).
 
@@ -274,8 +278,8 @@ herdr only.
   skills and transcripts
 - `%APPDATA%\huddle` on Windows or `~/.config/huddle/` on macOS and Linux holds
   your profiles (`agents.json`), each main agent's
-  charter (`mains.json`), the desktop apps' token (`mcp-token`) and the live swarms
-  (`swarms/`)
+  charter (`mains.json`), the desktop apps' token (`mcp-token`) and the swarms
+  with their channels (`swarms/`)
 - The service stores its socket, log, turn results and pending messages in
   `%LOCALAPPDATA%\huddle\run` on Windows or in `/tmp/huddle-<user id>/`
   or `$XDG_RUNTIME_DIR/huddle/` on macOS and Linux

@@ -65,13 +65,13 @@ pub fn main_identity(agent_id: &str, cwd: &str) -> String {
     )
 }
 
-/// `swarm` is the one the subagent starts in, if any.
-pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str, swarm: Option<&str>) -> String {
+/// `channel` is the one the subagent starts in, if any.
+pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str, channel: Option<&str>) -> String {
     let (name, parent) = (short_name(sub_id), short_name(parent));
-    if let Some(swarm) = swarm {
+    if let Some(channel) = channel {
         return format!(
-            "You are '{name}', one of the agents in huddle swarm '{swarm}', working in {cwd}. You and the others \
-             in it can talk to each other through huddle. '{parent}' started you: when a turn that it started ends, \
+            "You are '{name}', one of the agents in huddle channel '{channel}', working in {cwd}. You and the others \
+             in it talk to each other there, through huddle. '{parent}' started you: when a turn that it started ends, \
              your final message is handed back to it verbatim, so end the turn with the complete answer or report it \
              needs. You cannot ask your user anything; if something blocks you, explain it in your final message. A \
              message that begins with [huddle] comes through huddle."
@@ -81,7 +81,7 @@ pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str, swarm: Option<&str>) 
         "You are '{name}', a huddle subagent working for '{parent}' in {cwd}. When a turn that it started ends, your final \
          message is handed back to it verbatim, so end the turn with the complete answer or report it needs. \
          You cannot ask your user anything; if something blocks you, explain it in your final message. You can \
-         start agents yourself with huddle; they and you then form a swarm and can talk to each other. The huddle \
+         start agents yourself with huddle; they and you can then talk to each other in channels. The huddle \
          skill explains how. A message that begins with [huddle] comes through huddle.",
     )
 }
@@ -305,7 +305,7 @@ pub fn exit_code_for_status(status: &str) -> i64 {
     }
 }
 
-/// What a swarm's agents are given runs in the background, unless the command
+/// What agents in channels are given runs in the background, unless the command
 /// says how long it waits.
 fn asks_to_wait(timeout_seconds: Option<f64>) -> bool {
     timeout_seconds.is_some_and(|t| t > 0.0)
@@ -551,7 +551,7 @@ impl Hub {
         }
 
         // One spawn at a time from here until its turn is recorded: two at once
-        // must not take one name, pass a limit, or form two swarms.
+        // must not take one name, pass a limit, or start two herdr sessions.
         let one_at_a_time = self.spawning.lock().unwrap();
         let mut all_subs = self.list_subs_in("", "");
         for at in self.active_turns.lock().unwrap().values() {
@@ -575,7 +575,7 @@ impl Hub {
                 format!("there is an agent {:?} already; choose another name", args.name)
             }));
         }
-        let wanted = args.swarm.as_deref().unwrap_or("").trim();
+        let wanted = args.channel.as_deref().unwrap_or("").trim();
         if caller.tier == "main" && wanted.is_empty() {
             let in_swarms = self.swarm_agents(None);
             let plain = all_subs.iter().filter(|s| !in_swarms.contains(&s.id));
@@ -623,29 +623,29 @@ impl Hub {
         // From here on nothing is refused for its arguments.
         let alone = caller.tier == "sub" && self.swarm_of(&caller.id).is_none();
         let desc = args.description.as_deref().unwrap_or("").trim().to_string();
-        let swarm = self.swarm_for_spawn(&caller, wanted)?;
-        let session_of_swarm = match swarm {
-            Some(ref s) => {
+        let channel = self.place_for_spawn(&caller, wanted)?;
+        let session_of_swarm = match channel {
+            Some(ref c) => {
                 let about = if desc.is_empty() { collapse_excerpt(&args.prompt, 120) } else { desc.clone() };
-                Some(self.take_seat(s, &sub_id, &caller.id, &profile.kind, &about)?)
+                let mut counts = self.handed_down(&caller.id, &sub_id);
+                if !counts.contains(c) {
+                    counts.push(c.clone());
+                }
+                Some(self.take_seat(&sub_id, &caller.id, &profile.kind, &about, c, counts)?)
             }
             None => None,
         };
-        let news = swarm.as_ref().map(|s| {
-            let mut out = self.background_note(s, &caller, &args.name);
+        let news = channel.as_ref().map(|_| {
+            let mut out = self.background_note(&caller, &sub_id);
             if alone {
-                // An agent whose swarm forms now learns of it here.
-                out.push_str(&format!(
-                    "\nYou are in swarm {} with it now.\n{}",
-                    short_name(s),
-                    self.company(s, &caller.id)
-                ));
+                // From now on it is not alone, which it learns here.
+                out.push_str(&format!("\n\n{}", self.company(&caller.id)));
             }
             out
         });
 
         let trusted = is_folder_owned_by_parent(&cwd, &caller.cwd, &caller.project);
-        let identity = sub_identity(&sub_id, &caller.id, &cwd, swarm.as_deref().map(short_name));
+        let identity = sub_identity(&sub_id, &caller.id, &cwd, channel.as_deref());
 
         let (session_id, marker_line) = if adapters::uses_session_id(&profile.kind) {
             (new_uuid_v4(), String::new())
@@ -678,8 +678,8 @@ impl Hub {
         argv.push(cli_bin.to_string_lossy().into_owned());
         argv.extend(cli_args.iter().cloned());
 
-        // Where its pane opens, and the pane it closes with: a swarm's agents run
-        // in the swarm's own session and outlive whoever started them.
+        // Where its pane opens, and the pane it closes with: agents in channels run
+        // in a session of their own and outlive whoever started them.
         let (backend_kind, session, workspace, parent_pane) = {
             let terms = self.terms.read().unwrap();
             match (&session_of_swarm, terms.get(&caller.terminal)) {
@@ -771,7 +771,7 @@ impl Hub {
             1,
         );
 
-        let no_wait = args.no_wait.unwrap_or(false) || (swarm.is_some() && !asks_to_wait(args.timeout_seconds));
+        let no_wait = args.no_wait.unwrap_or(false) || (channel.is_some() && !asks_to_wait(args.timeout_seconds));
         let waiter = if !no_wait {
             at.add_waiter().ok()
         } else {
@@ -1497,12 +1497,12 @@ impl Hub {
         let failed = matches!(status, "error" | "exited");
         let from_message = tr.origin.as_deref() == Some(ORIGIN_MESSAGE);
         let had_waiters = at.finish(out);
-        // The main agent hears of a swarm once all of it is quiet, except of a
-        // turn it waited for.
-        let later = !failed && !had_waiters && self.told_when_quiet(&at.sub_id, &at.parent);
-        if later {
-            self.hold_result(&at.sub_id);
+        // The main agent hears of work in a channel with a goal once the channel is
+        // quiet, except of a turn it waited for.
+        if had_waiters {
+            self.seen_by(&at.sub_id, main_of(&at.sub_id));
         }
+        let later = !failed && !had_waiters && self.hold_result(&at.sub_id, &at.parent, tr.n);
         // Nobody asked for a turn that other agents' messages started.
         let unasked = from_message && at.parent.is_empty() && !failed;
         let heard = had_waiters || later || unasked;
@@ -1510,7 +1510,7 @@ impl Hub {
             "subagent turn ended id={} turn={} status={status} took={took} waiters={had_waiters}{}",
             at.sub_id,
             tr.n,
-            if later { ", told when the swarm is quiet" } else { "" }
+            if later { ", told when its channel is quiet" } else { "" }
         ));
         if !heard {
             self.notify_parent_turn_done(at, &tr, text);
@@ -1548,6 +1548,23 @@ impl Hub {
             }
         }
         self.outcome_from_turn(&idle_turn(sub_id, &tr), &tr)
+    }
+
+    /// How turn `n` of `sub_id` ended. Only the last one is known in full.
+    pub(crate) fn outcome_of(&self, sub_id: &str, n: i64) -> TurnOutcome {
+        let last = self.latest_outcome(sub_id);
+        if last.turn == n {
+            return last;
+        }
+        TurnOutcome {
+            turn: n,
+            status: "done".to_string(),
+            took: None,
+            note: None,
+            text: fs::read_to_string(self.result_path(sub_id, n)).ok().and_then(opt_non_empty),
+            screen: None,
+            ..last
+        }
     }
 
     /// Whoever started the turn, or the agent's parent now if that one is gone.
@@ -1680,8 +1697,9 @@ impl Hub {
         let sub = self.resolve_sub_for_from(from, &args.name)?;
         let caller = self.resolve_caller(from).unwrap_or_default();
         let (at, tr, _) = self.begin_turn(&sub, "send", &caller.id)?;
-        let swarm = self.swarm_of(&sub.id);
-        let no_wait = args.no_wait.unwrap_or(false) || (swarm.is_some() && !asks_to_wait(args.timeout_seconds));
+        self.turn_counts_for(&sub.id, self.handed_down(&caller.id, &sub.id));
+        let background = self.in_background(&sub.id);
+        let no_wait = args.no_wait.unwrap_or(false) || (background && !asks_to_wait(args.timeout_seconds));
         let waiter = if no_wait { None } else { at.add_waiter().ok() };
 
         let hub = Arc::clone(self);
@@ -1732,7 +1750,7 @@ impl Hub {
                 turn: at.turn_n,
                 status: "queued".to_string(),
                 took: None,
-                note: swarm.map(|s| self.background_note(&s, &caller, short_name(&sub.id))),
+                note: background.then(|| self.background_note(&caller, &sub.id)),
                 text: None,
                 screen: None,
                 exit_code: EXIT_DONE,

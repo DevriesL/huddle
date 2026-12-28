@@ -241,6 +241,8 @@ impl Backend for MultiBackend {
             return Err(BackendError::Other("herdr executable not found".into()));
         };
         super::herdr::start_session(&pool.bin, name)?;
+        // The list from before does not have it.
+        pool.list_cache.lock().unwrap().at = None;
         pool.ensure_session(name);
         Ok(())
     }

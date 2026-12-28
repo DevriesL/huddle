@@ -5,8 +5,8 @@ use crate::backend::{
 use crate::command_layer::ActiveOp;
 use crate::config;
 use crate::ipc::{
-    get_bool, get_f64, get_opt_f64, get_opt_str, get_str, put_bool, put_f64, put_opt_f64,
-    put_opt_str, put_str,
+    get_bool, get_f64, get_opt_f64, get_opt_str, get_str, get_str_vec, put_bool, put_f64, put_opt_f64,
+    put_opt_str, put_str, put_str_vec,
     AgentRecord, AskArgs, AskResult, CloseResult, FromInfo, FromValue, HerdrEventArgs, InboxResult,
     LsResult,
     MeArgs, PeersResult, ProfilesResult, RenameArgs, ReplyArgs, ReplyResult, TellArgs, TellResult,
@@ -48,7 +48,7 @@ pub const LABEL_HERDR_AGENT: &str = "huddle.agent";
 pub const LABEL_HERDR_SPACE: &str = "herdr.space";
 pub const LABEL_HERDR_TAB: &str = "herdr.tab";
 
-const REFUSE_SUB_ASK: &str = "a subagent cannot wait for an answer; huddle tell reaches the agents of your swarm, and their answer comes as a message";
+const REFUSE_SUB_ASK: &str = "a subagent cannot wait for an answer; huddle say and huddle tell reach the agents around you, and their answer comes as a message";
 
 #[cfg_attr(test, derive(Debug))]
 pub enum HubError {
@@ -304,6 +304,8 @@ pub(crate) struct DeliveryItem {
     pub(crate) quiet: bool,
     /// The swarm channel it was said in.
     pub(crate) channel: String,
+    /// The channels that a turn it starts, or goes into, counts for.
+    pub(crate) channels: Vec<String>,
 }
 
 impl ToValue for DeliveryItem {
@@ -320,6 +322,7 @@ impl ToValue for DeliveryItem {
         put_f64(&mut o, "queued", self.queued);
         put_bool(&mut o, "quiet", self.quiet);
         put_str(&mut o, "channel", &self.channel);
+        put_str_vec(&mut o, "channels", &self.channels);
         Value::Object(o)
     }
 }
@@ -338,6 +341,7 @@ impl FromValue for DeliveryItem {
             queued: get_f64(o, "queued"),
             quiet: get_bool(o, "quiet"),
             channel: get_str(o, "channel"),
+            channels: get_str_vec(o, "channels"),
         }
     }
 }
@@ -600,6 +604,7 @@ pub(crate) fn new_delivery(
         queued: now_unix_f64(),
         quiet: false,
         channel: String::new(),
+        channels: Vec::new(),
     }
 }
 
@@ -1319,10 +1324,10 @@ impl Hub {
         let old_id = target.id.clone();
         if new_id != old_id
             && !old_id.is_empty()
-            && (!self.list_subs_in(&old_id, "").is_empty() || self.owns_swarm(&old_id))
+            && (!self.list_subs_in(&old_id, "").is_empty() || !self.swarm_agents(Some(&old_id)).is_empty())
         {
             return Err(HubError::refused(format!(
-                "{old_id} has subagents or a swarm; they have to be destroyed first (huddle ls, huddle destroy, huddle swarm destroy)"
+                "{old_id} has subagents; they have to be destroyed first (huddle ls, huddle channel, huddle destroy)"
             )));
         }
         let others: BTreeSet<String> = self
@@ -1346,6 +1351,7 @@ impl Hub {
             if let Some(rec) = self.terms.write().unwrap().get_mut(&target.terminal) {
                 rec.labels.insert(LABEL_ID.to_string(), new_id.clone());
             }
+            self.move_swarm(&old_id, &new_id);
             self.move_deliveries(&old_id, &new_id);
             self.move_questions(&old_id, &new_id);
         }
@@ -1506,6 +1512,7 @@ impl Hub {
     ) -> Result<(), String> {
         let mut item = new_delivery(parent, addr, text, None, true);
         item.sender = sub_id.to_string();
+        item.channels = self.turn_channels(sub_id);
         self.enqueue_item(item, true).map(|_| ())
     }
 
@@ -1538,10 +1545,12 @@ impl Hub {
         saved
     }
 
-    /// Whether a message that starts a turn waits for `target_id`.
-    pub(crate) fn has_waiting(&self, target_id: &str) -> bool {
+    /// The channels that the messages waiting to start a turn of `target_id` count
+    /// for.
+    pub(crate) fn waiting_channels(&self, target_id: &str) -> Vec<String> {
         let qs = self.q_mu.lock().unwrap();
-        qs.queues.get(target_id).is_some_and(TargetQueue::has_loud)
+        let items = qs.queues.get(target_id).into_iter().flat_map(|tq| tq.items.iter());
+        items.filter(|i| !i.quiet).flat_map(|i| i.channels.iter().cloned()).collect()
     }
 
     /// Drops what waits for `target_id`: everything, or what was said in `channel`.
@@ -1640,6 +1649,8 @@ impl Hub {
             }
             taken
         };
+        let counts: Vec<String> = taken.iter().flat_map(|i| i.channels.iter().cloned()).collect();
+        self.turn_counts_also(&caller.id, &counts);
         let ids: Vec<&str> = taken.iter().map(|i| i.id.as_str()).collect();
         (self.log)(&format!("taken id={} to={} by huddle inbox", ids.join(","), caller.id));
         Ok(InboxResult {
@@ -2140,15 +2151,26 @@ impl Hub {
         };
         let mut ids = Vec::new();
         let mut text = String::new();
-        // A turn its main agent asked for is that one's to hear of.
+        // Whose turn it is: the main agent's when a message of its own is among them,
+        // and with news of an agent it started itself, that of whoever it did that
+        // work for.
         let main = crate::subagents::main_of(&sub.id);
-        let asked = {
+        let starter = {
             let qs = self.q_mu.lock().unwrap();
-            let waiting = qs.queues.get(&item.target_id);
-            waiting.is_some_and(|tq| tq.items.iter().any(|i| !i.quiet && i.sender == main))
+            let items = qs.queues.get(&item.target_id).into_iter().flat_map(|tq| tq.items.iter());
+            let from: Vec<&str> = items.filter(|i| !i.quiet).map(|i| i.sender.as_str()).collect();
+            if from.contains(&main) {
+                Some(main.to_string())
+            } else {
+                from.iter().any(|s| s.contains('/')).then(String::new)
+            }
         };
-        let starter = if asked { main } else { "" };
-        let woken = self.wake_sub(&sub, starter, || {
+        let starter = match starter {
+            Some(s) if s.is_empty() => self.parent_now(&sub.id, &sub.parent),
+            Some(s) => s,
+            None => String::new(),
+        };
+        let woken = self.wake_sub(&sub, &starter, || {
             let batch = self.take_batch(&item.target_id);
             // The one this was about may be gone, with a request from a desktop
             // app next: that follows its turn itself.
@@ -2156,7 +2178,14 @@ impl Hub {
                 return None;
             }
             ids = batch.iter().map(|i| i.id.clone()).collect();
-            text = format!("{}{}", self.wake_note(&sub.id, asked), batch_text(&batch, None));
+            let mut counts: Vec<String> = Vec::new();
+            for c in batch.iter().flat_map(|i| i.channels.iter()) {
+                if !counts.contains(c) {
+                    counts.push(c.clone());
+                }
+            }
+            self.turn_counts_for(&sub.id, counts);
+            text = format!("{}{}", self.wake_note(&sub.id, &starter), batch_text(&batch, None));
             Some(text.clone())
         });
         let shown = matches!(woken, Woken::Failed(_))
@@ -2317,6 +2346,7 @@ impl Hub {
         Ok(TellResult {
             to: target.id,
             replaced,
+            how: None,
         })
     }
 
@@ -2642,11 +2672,12 @@ impl Hub {
         let you = caller.as_ref().map(|c| c.id.clone()).unwrap_or_default();
         let scope = self.caller_scope(from, caller.as_ref());
 
-        // An agent in a swarm sees the agents of its swarm.
-        let mains = match caller.as_ref().and_then(|c| self.swarm_mates(&c.id)) {
-            Some(mates) => mates,
-            None => self.list_mains_in(&scope),
-        };
+        if caller.as_ref().is_some_and(|c| c.tier == "sub" && self.swarm_of(&c.id).is_some()) {
+            return Err(HubError::refused(
+                "the others are in the channels: huddle channel lists them, huddle channel NAME shows one with who is in it",
+            ));
+        }
+        let mains = self.list_mains_in(&scope);
         let words: Vec<String> = query
             .iter()
             .map(|w| w.trim().to_ascii_lowercase())
@@ -2769,7 +2800,12 @@ impl Hub {
         let caller = self.resolve_caller(from);
         let scope = self.caller_scope(from, caller.as_ref());
         let mut subagents = match caller {
-            // Those in a swarm run in another herdr session.
+            // A main agent sees those that work in channels there.
+            Some(ref c) if c.tier == "main" => {
+                let mut own = self.list_subs_in(&c.id, "");
+                own.retain(|s| !self.in_background(&s.id));
+                own
+            }
             Some(ref c) => self.list_subs_in(&c.id, ""),
             None => self.list_subs_in("", &scope),
         };
@@ -2805,8 +2841,7 @@ impl Hub {
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;
         self.terms.write().unwrap().remove(&target.terminal);
-        let passed = left.map(|(_, ids)| ids).unwrap_or_default();
-        Ok(CloseResult { id: target.id, passed })
+        Ok(CloseResult { id: target.id, passed: left })
     }
 
     pub(crate) fn list_mains_in(&self, scope: &str) -> Vec<AgentRecord> {

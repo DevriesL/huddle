@@ -430,7 +430,7 @@ fn run_one_cli(
         prompt,
         no_wait: None,
         timeout_seconds: Some(timeout_secs),
-        swarm: None,
+        channel: None,
     };
     let call_timeout = Duration::from_secs_f64(timeout_secs + 30.0);
     let call_res: Result<TurnOutcome, _> = client::call_as(
@@ -859,7 +859,6 @@ mod tests {
             limits: Limits {
                 max_children: 4,
                 max_subagents: 10,
-                max_swarms: 4,
                 max_swarm_agents: 32,
             },
             source: PathBuf::from("agents.json"),

@@ -881,12 +881,15 @@ pub struct TellResult {
     pub to: String,
     /// The message took the place of the sender's earlier one.
     pub replaced: bool,
+    /// For a subagent: whether it gets the message now or later.
+    pub how: Option<String>,
 }
 impl ToValue for TellResult {
     fn to_value(&self) -> Value {
         let mut o = Object::new();
         put_str(&mut o, "to", &self.to);
         put_bool(&mut o, "replaced", self.replaced);
+        put_opt_str(&mut o, "how", &self.how);
         Value::Object(o)
     }
 }
@@ -895,11 +898,12 @@ impl FromValue for TellResult {
         Self {
             to: get_str(o, "to"),
             replaced: get_bool(o, "replaced"),
+            how: get_opt_str(o, "how"),
         }
     }
 }
 
-/// A `huddle swarm`, `huddle channel` or `huddle say` command. `action` names it;
+/// A `huddle channel` or `huddle say` command. `action` names it;
 /// the fields it does not use stay empty.
 #[derive(Clone, Default)]
 pub struct SwarmArgs {
@@ -1100,8 +1104,9 @@ pub struct SpawnArgs {
     pub prompt: String,
     pub no_wait: Option<bool>,
     pub timeout_seconds: Option<f64>,
-    /// The swarm the new agent joins; without it a main agent's subagent joins none.
-    pub swarm: Option<String>,
+    /// The channel the new agent starts in; without it a main agent's subagent is in
+    /// none.
+    pub channel: Option<String>,
 }
 impl ToValue for SpawnArgs {
     fn to_value(&self) -> Value {
@@ -1113,7 +1118,7 @@ impl ToValue for SpawnArgs {
         put_str(&mut o, "prompt", &self.prompt);
         put_opt_bool(&mut o, "no_wait", self.no_wait);
         put_opt_f64(&mut o, "timeout_seconds", self.timeout_seconds);
-        put_opt_str(&mut o, "swarm", &self.swarm);
+        put_opt_str(&mut o, "channel", &self.channel);
         Value::Object(o)
     }
 }
@@ -1127,7 +1132,7 @@ impl FromValue for SpawnArgs {
             prompt: get_str(o, "prompt"),
             no_wait: get_opt_bool(o, "no_wait"),
             timeout_seconds: get_opt_f64(o, "timeout_seconds"),
-            swarm: get_opt_str(o, "swarm"),
+            channel: get_opt_str(o, "channel"),
         }
     }
 }

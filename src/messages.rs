@@ -162,7 +162,7 @@ pub fn format_news(lines: &[&str]) -> String {
     let skipped = lines.len().saturating_sub(SHOWN);
     let mut out = String::from("[huddle] News in channel general:");
     if skipped > 0 {
-        out.push_str(&format!("\n({skipped} earlier: huddle channel log general)"));
+        out.push_str(&format!("\n({skipped} earlier: huddle channel general -n {})", lines.len()));
     }
     for l in &lines[skipped..] {
         out.push_str(&format!("\n- {l}"));
