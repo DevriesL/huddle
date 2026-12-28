@@ -162,10 +162,10 @@ install need a restart.
   free and you are not typing into it. An agent busy for a long time hears
   of what waits whenever it runs a huddle command, and can read it at once
   with `huddle inbox`.
-- **No pile of stale messages.** Each agent keeps at most one message waiting
-  for another and rewrites it when things change. News of a subagent works
-  the same way, and what its parent has already seen is not sent again.
-  Whatever waited arrives together, so a busy agent catches up in one turn.
+- **No pile of stale messages.** A main agent keeps at most one message waiting
+  for another and rewrites it when things change. Subagents' answers all
+  arrive, except what their parent has already seen. Whatever waited arrives
+  together, so a busy agent catches up in one turn.
 - **Agents work within their session.** herdr-app is one session, and in
   herdr each session is its own: agents find and message the agents in their
   session. Your desktop apps see every session and which agents run in each.

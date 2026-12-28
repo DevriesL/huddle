@@ -347,7 +347,8 @@ impl FromValue for DeliveryItem {
             text: get_str(o, "text"),
             op_id: get_opt_str(o, "op_id"),
             sender: get_str(o, "sender"),
-            turn: get_i64(o, "turn"),
+            // Files of older versions have none.
+            turn: o.get("turn").map_or(NEWS, |_| get_i64(o, "turn")),
             qid: get_str(o, "qid"),
             together: get_bool(o, "together"),
             queued: get_f64(o, "queued"),
@@ -1401,12 +1402,17 @@ impl Hub {
             for it in tq.items.iter_mut() {
                 it.target_id = new.to_string();
             }
-            if let Some(existing) = qs.queues.get_mut(new) {
+            if let Some(mut existing) = qs.queues.remove(new) {
                 existing.items.extend(tq.items.drain(..));
-                existing.wake.notify();
-            } else {
-                qs.queues.insert(new.to_string(), tq);
+                if existing.running {
+                    tq = existing;
+                } else {
+                    // The worker of the old name serves both.
+                    tq.items = existing.items;
+                }
             }
+            tq.wake.notify();
+            qs.queues.insert(new.to_string(), tq);
         }
         if let Err(e) = self.persist_deliveries_locked(&qs) {
             (self.log)(&format!("persist deliveries after renaming {old} failed: {e}"));
@@ -1957,14 +1963,22 @@ impl Hub {
                 continue;
             }
 
-            let addr = self.current_addr_for_target(&item.target_id, &item.target_addr);
+            // Its old address may be another agent's by now.
+            let away = op_id.is_none()
+                && self.has_swarm(&item.target_id)
+                && self.agent_named(&item.target_id).is_none();
+            let addr = if away {
+                String::new()
+            } else {
+                self.current_addr_for_target(&item.target_id, &item.target_addr)
+            };
             if addr.is_empty() {
-                (self.log)(&format!(
-                    "delivery dropped id={} to={}: target terminal unknown",
-                    item.id, item.target_id
-                ));
-                if let Some(oid) = op_id {
-                    self.on_op_message_dropped(oid, "The CLI exited before the message was delivered.");
+                if self.comes_back(item, &addr, "target terminal unknown") {
+                    note_wait(&addr, "it is not running".to_string());
+                    if !wake.wait_timeout(&self.stop, Duration::from_secs(1)) {
+                        return DeliveryOutcome::Interrupted;
+                    }
+                    continue;
                 }
                 return DeliveryOutcome::Dropped;
             }
@@ -1976,17 +1990,13 @@ impl Hub {
                         return DeliveryOutcome::Interrupted;
                     }
                     if e.is_not_found() || e.is_finished() {
-                        (self.log)(&format!(
-                            "delivery dropped id={} to={} addr={addr}: target is gone",
-                            item.id, item.target_id
-                        ));
-                        if let Some(oid) = op_id {
-                            self.on_op_message_dropped(
-                                oid,
-                                "The CLI exited before the message was delivered.",
-                            );
+                        if !self.comes_back(item, &addr, "target is gone") {
+                            return DeliveryOutcome::Dropped;
                         }
-                        return DeliveryOutcome::Dropped;
+                        if !wake.wait_timeout(&self.stop, Duration::from_secs(1)) {
+                            return DeliveryOutcome::Interrupted;
+                        }
+                        continue;
                     }
                     (self.log)(&format!(
                         "delivery check failed id={} to={} addr={addr}: {e}",
@@ -2000,14 +2010,13 @@ impl Hub {
             };
 
             if !rec.state.is_empty() && rec.state != "live" {
-                (self.log)(&format!(
-                    "delivery dropped id={} to={} addr={addr}: target finished",
-                    item.id, item.target_id
-                ));
-                if let Some(oid) = op_id {
-                    self.on_op_message_dropped(oid, "The CLI exited before the message was delivered.");
+                if !self.comes_back(item, &addr, "target finished") {
+                    return DeliveryOutcome::Dropped;
                 }
-                return DeliveryOutcome::Dropped;
+                if !wake.wait_timeout(&self.stop, Duration::from_secs(1)) {
+                    return DeliveryOutcome::Interrupted;
+                }
+                continue;
             }
 
             if !rec.has_status || !matches!(rec.status_state.as_str(), "idle" | "done" | "error") {
@@ -2169,17 +2178,13 @@ impl Hub {
                         continue;
                     }
                     if e.is_not_found() || e.is_finished() {
-                        (self.log)(&format!(
-                            "delivery dropped id={} to={} addr={addr}: target exited during send",
-                            item.id, item.target_id
-                        ));
-                        if let Some(oid) = op_id {
-                            self.on_op_message_dropped(
-                                oid,
-                                "The CLI exited before the message was delivered.",
-                            );
+                        if !self.comes_back(first, &addr, "target exited during send") {
+                            return DeliveryOutcome::Dropped;
                         }
-                        return DeliveryOutcome::Dropped;
+                        if !wake.wait_timeout(&self.stop, Duration::from_secs(1)) {
+                            return DeliveryOutcome::Interrupted;
+                        }
+                        continue;
                     }
                     (self.log)(&format!(
                         "delivery send error id={} to={} addr={addr}: {e} (retrying)",
@@ -2191,6 +2196,21 @@ impl Hub {
                 }
             }
         }
+    }
+
+    /// The target of `item` is gone. Whether it may come back, so that the item
+    /// waits: a main agent gets its swarm back when it takes its name again. Else
+    /// the item is dropped, which is recorded here.
+    fn comes_back(self: &Arc<Self>, item: &DeliveryItem, addr: &str, why: &str) -> bool {
+        let op_id = item.op_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if op_id.is_none() && self.has_swarm(&item.target_id) {
+            return true;
+        }
+        (self.log)(&format!("delivery dropped id={} to={} addr={addr}: {why}", item.id, item.target_id));
+        if let Some(oid) = op_id {
+            self.on_op_message_dropped(oid, "The CLI exited before the message was delivered.");
+        }
+        false
     }
 
     /// Starts a turn of a swarm's agent with everything that waits for it.

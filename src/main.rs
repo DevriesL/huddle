@@ -1197,7 +1197,7 @@ fn run_start_main(cli: &str, args: &[String]) -> Result<(), CliErr> {
                 "usage: huddle {cli} [-C DIR] [-n NAME] [--profile PROFILE] [--session herdr-app|NAME] [prompt...]"
             );
             return Ok(());
-        } else if arg.starts_with('-') && pos.is_empty() {
+        } else if arg.starts_with('-') && arg != "-" && pos.is_empty() {
             return Err(unknown_flag(cli, arg));
         } else {
             pos.push(args[i].clone());
@@ -1212,7 +1212,7 @@ fn run_start_main(cli: &str, args: &[String]) -> Result<(), CliErr> {
     }
 
     let mut prompt = String::new();
-    if !pos.is_empty() {
+    if !pos.is_empty() && pos != ["-"] {
         prompt = pos.join(" ");
     } else if !util::is_stdin_tty() {
         let mut raw = String::new();
@@ -1371,7 +1371,7 @@ fn run_channel(args: &[String]) -> Result<(), CliErr> {
     // to look at.
     let mut at = 0;
     while args.get(at).is_some_and(|a| a.starts_with('-')) {
-        at += if args[at].contains('=') { 1 } else { 2 };
+        at += if args[at] == "--" || args[at].contains('=') { 1 } else { 2 };
     }
     let mut rest = args.to_vec();
     let action = match args.get(at).map(String::as_str) {

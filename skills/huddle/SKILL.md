@@ -143,9 +143,9 @@ huddle destroy auth-fix      # end it for good, with its conversation and all it
   the turn ends. The task's output file stays empty until then, so wait for
   the notification (`huddle ls` / `huddle peek` show progress).
   **Codex, Kimi, Grok, agy, Qoder CLI, Pi**: add `--no-wait`; the result arrives as a
-  `[huddle] subagent ...` message once your turn has ended. Only a subagent's
-  latest such message waits, and none comes once `huddle wait` or
-  `huddle result` has shown you that turn or once you destroy the subagent.
+  `[huddle] subagent ...` message once your turn has ended. None comes of a
+  turn that `huddle wait` or `huddle result` has shown you, or once you destroy
+  the subagent.
 - One turn at a time per subagent. While a turn runs, use `steer`, `stop`, or
   `huddle wait <name>`.
 - Exit codes of spawn/send/wait: 0 done; 3 interrupted; 4 error; 5 blocked at

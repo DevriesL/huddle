@@ -70,8 +70,7 @@ struct Channel {
     pins: Vec<Pin>,
     next_pin: i64,
     /// The last turn each agent did for this channel, as far as the main agent is
-    /// to hear of it and has not yet. Those of `general` counted for no work and
-    /// ended while the main agent was away.
+    /// to hear of it and has not yet.
     unreported: Vec<Due>,
 
     // Not saved:
@@ -461,6 +460,11 @@ impl Hub {
             self.save_swarm(owner, &s);
             swarms.insert(owner.to_string(), s);
         }
+    }
+
+    /// Whether `id` is a main agent with a swarm.
+    pub(crate) fn has_swarm(&self, id: &str) -> bool {
+        self.swarms.lock().unwrap().contains_key(id)
     }
 
     /// The main agent whose swarm agent `id` is in.
@@ -1420,13 +1424,12 @@ impl Hub {
     }
 
     fn told(&self, target: &str) -> TellResult {
-        let blocked = self.agent_named(target).is_some_and(|a| a.state == "blocked");
-        let how = if self.is_idle(target) {
-            "It is idle: this starts its turn"
-        } else if blocked {
-            "It is at a dialog: it gets this when its turn ends"
-        } else {
-            "It is working: it gets this when its turn ends"
+        let state = self.agent_named(target).map(|a| a.state);
+        let how = match state.as_deref() {
+            None if self.has_swarm(target) => "It is not running: it gets this when it is back",
+            _ if self.is_idle(target) => "It is idle: this starts its turn",
+            Some("blocked") => "It is at a dialog: it gets this when its turn ends",
+            _ => "It is working: it gets this when its turn ends",
         };
         TellResult {
             to: short_name(target).to_string(),
@@ -1735,7 +1738,7 @@ impl Hub {
 
     // --- Quiet ---
 
-    fn agent_named(&self, id: &str) -> Option<AgentRecord> {
+    pub(crate) fn agent_named(&self, id: &str) -> Option<AgentRecord> {
         let terms = self.terms.read().unwrap();
         let mut found = terms.values().filter_map(crate::hub::to_agent_record);
         found.find(|a| a.id == id)
@@ -1784,7 +1787,6 @@ impl Hub {
         waited: &[String],
     ) -> (bool, Vec<String>) {
         let owner = main_of(id);
-        let here = self.agent_named(owner).is_some();
         let due = Due { id: id.into(), n: tr.n, how: tr.how_it_ended(), ..Default::default() };
         let seen = |who: &String| waited.contains(who);
         self.with_swarm(owner, |s| {
@@ -1810,11 +1812,6 @@ impl Hub {
             }
             if failed && m.asked.is_empty() && !seen(&m.parent) {
                 now.push(m.parent.clone());
-            }
-            if !here && now.contains(&main) {
-                s.channels.get_mut(GENERAL)?.hold(&due);
-                now.retain(|a| *a != main);
-                return Some((true, now));
             }
             Some((false, now))
         })
@@ -1940,16 +1937,13 @@ impl Hub {
             if self.has_active_turn(&m.id) || !self.is_gone(owner, &m.addr) {
                 continue;
             }
-            let parent = self.parent_now(&m.id, &m.parent);
             // The end of its last turn may have told this already.
             let told = self.load_turn(&m.id).is_some_and(|t| t.status == "exited");
-            let addr = self.current_addr_for_target(&parent, "");
             let text = format!("[huddle] subagent {} ended: its CLI exited.", short_name(&m.id));
-            if !told
-                && !addr.is_empty()
-                && self.enqueue_sub_notice(&parent, &addr, &m.id, NEWS, &text).is_err()
-            {
-                (self.log)(&format!("queue the end of {} failed", m.id));
+            if let Some((parent, addr)) = self.hears_of(&m.id, &m.parent).filter(|_| !told) {
+                if self.enqueue_sub_notice(&parent, &addr, &m.id, NEWS, &text).is_err() {
+                    (self.log)(&format!("queue the end of {} failed", m.id));
+                }
             }
             self.leave_swarm(&m.id, "ended");
         }
@@ -2080,8 +2074,6 @@ impl Hub {
                     "[huddle] channel {ch} is quiet: nobody works for it and no message waits. Its goal: {}",
                     collapse_excerpt(&c.goal, 160)
                 )
-            } else if ch == GENERAL {
-                "[huddle] While you were away, your agents finished this.".to_string()
             } else {
                 let what = if c.archived { "is archived" } else { "has no goal any more" };
                 format!("[huddle] channel {ch} {what}. What you had not heard of it:")

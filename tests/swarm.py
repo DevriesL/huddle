@@ -150,9 +150,12 @@ def daemon_pid():
     return int(re.search(r"pid:\s+(\d+)", sh("huddle", "status")).group(1))
 
 
+SERVER = []
+
+
 def main_agent():
-    subprocess.Popen(["herdr", "--session", "t", "server"], env={**ENV, "SHELL": "/bin/sh", "FAKE_LOG": str(SEEN)},
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    SERVER.append(subprocess.Popen(["herdr", "--session", "t", "server"], env={**ENV, "SHELL": "/bin/sh", "FAKE_LOG": str(SEEN)},
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
     wait("herdr", lambda: subprocess.run(["herdr", "--session", "t", "workspace", "list"], env=ENV, capture_output=True).returncode == 0)
     sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
     sh("herdr", "--session", "t", "agent", "start", "boss", "--kind", "claude", "--pane", "w1:p1", "--timeout", "30000")
@@ -531,10 +534,16 @@ def life():
 
     step("the main agent goes and comes back to its name: nothing that ended meanwhile is lost")
     huddle("boss", "channel", "new", "talk")
-    huddle("boss", "spawn", "claude", "-n", "three", "--in", "talk", text="!sleep 9\n!answer of no channel's work")
+    huddle("boss", "spawn", "claude", "-n", "three", "--in", "talk", text="!sleep 30\n!answer of no channel's work")
+    rest("one", "two")
+    huddle(None, "tell", "boss", "!sleep 90")
+    got("main", "!sleep 90")
+    huddle("boss", "send", "one", text="!answer queued for the boss")
+    wait("queued", lambda: turn("one")["status"] == "done" and not unheard("api"), 30)
     huddle("boss", "send", "two", text="!sleep 9\n!answer slow")
     sh("herdr", "--session", "t", "pane", "close", pane("boss")[1])
     wait("boss gone", lambda: "gets these back" in huddle(None, "channel"))
+    assert "It is not running" in huddle("one", "tell", "main", "a word for later")
     huddle("two", "tell", "one", "!answer while you were out")
     rest("one", "two", "three")
     huddle(None, "channel", "archive", "api")
@@ -546,7 +555,8 @@ def life():
     sh("huddle", "me", "--name", "boss", "--doing", "testing", env={**ENV, "HERDR_PANE_ID": p, "HUDDLE_HERDR_SESSION": "t"})
     r = got("main", "while you were out")
     assert "channel api is archived" in r and "slow" in r, r
-    assert "While you were away" in got("main", "of no channel's work")
+    for part in ("queued for the boss", "a word for later", "subagent three (claude) turn 1: done"):
+        got("main", part)
 
 
 def apart():
@@ -713,9 +723,16 @@ def run_part(name):
             listed = subprocess.run(["herdr", "session", "list", "--json"], env=ENV, capture_output=True, text=True).stdout
             for s in json.loads(listed or '{"sessions":[]}')["sessions"]:
                 sh("herdr", "session", "stop", s["name"], ok=None)
+            # Where herdr's socket is out of reach, the list above is empty.
+            for server in SERVER:
+                server.terminate()
             log = T / "run/daemon.log"
             for pid in re.findall(r"daemon started pid=(\d+)", log.read_text() if log.exists() else "")[-1:]:
                 subprocess.run(["kill", pid], capture_output=True)
+                for _ in range(50):  # it still writes for a moment
+                    if subprocess.run(["kill", "-0", pid], capture_output=True).returncode:
+                        break
+                    time.sleep(0.1)
             shutil.rmtree(T, ignore_errors=True)
 
 

@@ -1561,11 +1561,11 @@ impl Hub {
     }
 
     /// `who`, or whoever has taken agent `id` over if that one is gone, and its
-    /// address.
-    fn hears_of(&self, id: &str, who: &str) -> Option<(String, String)> {
+    /// address: empty for a main agent that is away and hears of it when it is back.
+    pub(crate) fn hears_of(&self, id: &str, who: &str) -> Option<(String, String)> {
         [who.to_string(), self.parent_now(id, who)].into_iter().find_map(|w| {
             let addr = self.current_addr_for_target(&w, "");
-            (!w.is_empty() && !addr.is_empty()).then_some((w, addr))
+            (!w.is_empty() && (!addr.is_empty() || self.has_swarm(&w))).then_some((w, addr))
         })
     }
 
