@@ -1556,7 +1556,7 @@ impl Hub {
             finalize_target(child, "The parent agent was closed.");
         }
         finalize_target(&target, "The agent was closed.");
-        self.leave_swarm(&target.id, "was closed");
+        self.leave_swarm(&target.id, "was destroyed");
 
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;

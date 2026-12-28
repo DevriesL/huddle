@@ -305,6 +305,12 @@ pub fn exit_code_for_status(status: &str) -> i64 {
     }
 }
 
+/// What a swarm's agents are given runs in the background, unless the command
+/// says how long it waits.
+fn asks_to_wait(timeout_seconds: Option<f64>) -> bool {
+    timeout_seconds.is_some_and(|t| t > 0.0)
+}
+
 fn opt_non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -313,20 +319,20 @@ fn opt_non_empty(s: String) -> Option<String> {
     }
 }
 
-pub(crate) struct TurnWaiter {
+struct TurnWaiter {
     slot: Mutex<Option<TurnOutcome>>,
     cvar: Condvar,
 }
 
 impl TurnWaiter {
-    pub(crate) fn new() -> Arc<Self> {
+    fn new() -> Arc<Self> {
         Arc::new(Self {
             slot: Mutex::new(None),
             cvar: Condvar::new(),
         })
     }
 
-    pub(crate) fn deliver(&self, out: TurnOutcome) {
+    fn deliver(&self, out: TurnOutcome) {
         if let Ok(mut s) = self.slot.lock() {
             if s.is_none() {
                 *s = Some(out);
@@ -418,15 +424,7 @@ impl ActiveTurn {
             }
             std::mem::take(&mut st.waiters)
         };
-        let out = self.blocked_outcome(screen);
-        for w in waiters {
-            w.deliver(out.clone());
-        }
-        true
-    }
-
-    fn blocked_outcome(&self, screen: String) -> TurnOutcome {
-        TurnOutcome {
+        let out = TurnOutcome {
             id: self.sub_id.clone(),
             name: self.name.clone(),
             turn: self.turn_n,
@@ -436,23 +434,24 @@ impl ActiveTurn {
             text: None,
             screen: opt_non_empty(screen),
             exit_code: EXIT_BLOCKED,
+        };
+        for w in waiters {
+            w.deliver(out.clone());
         }
+        true
     }
 
     fn finish(&self, out: TurnOutcome) -> bool {
-        let waiters = self.finish_silently(out.clone());
+        let waiters = {
+            let mut st = self.state.lock().unwrap();
+            st.finished = true;
+            st.final_outcome = Some(out.clone());
+            std::mem::take(&mut st.waiters)
+        };
         for w in &waiters {
             w.deliver(out.clone());
         }
         !waiters.is_empty()
-    }
-
-    /// Marks the turn as finished and returns who waits for it, still waiting.
-    fn finish_silently(&self, out: TurnOutcome) -> Vec<Arc<TurnWaiter>> {
-        let mut st = self.state.lock().unwrap();
-        st.finished = true;
-        st.final_outcome = Some(out);
-        std::mem::take(&mut st.waiters)
     }
 }
 
@@ -585,13 +584,13 @@ impl Hub {
             });
             if own >= cfg.limits.max_children {
                 return Err(HubError::refused(format!(
-                    "you already have {} live subagents; close one first",
+                    "you already have {} live subagents; one has to be destroyed first",
                     cfg.limits.max_children
                 )));
             }
             if cfg.limits.max_subagents > 0 && all >= cfg.limits.max_subagents {
                 return Err(HubError::refused(format!(
-                    "{} subagents are live across huddle; close one first",
+                    "{} subagents are live across huddle; one has to be destroyed first",
                     cfg.limits.max_subagents
                 )));
             }
@@ -632,18 +631,21 @@ impl Hub {
             }
             None => None,
         };
-        // An agent whose swarm forms now learns of it here.
-        let news = match swarm {
-            Some(ref s) if alone => Some(format!(
-                "You are in swarm {s} with it now.\n{}",
-                self.company(s, &caller.id)
-            )),
-            Some(ref s) => Some(format!("It is in swarm {s}.")),
-            None => None,
-        };
+        let news = swarm.as_ref().map(|s| {
+            let mut out = self.background_note(s, &caller, &args.name);
+            if alone {
+                // An agent whose swarm forms now learns of it here.
+                out.push_str(&format!(
+                    "\nYou are in swarm {} with it now.\n{}",
+                    short_name(s),
+                    self.company(s, &caller.id)
+                ));
+            }
+            out
+        });
 
         let trusted = is_folder_owned_by_parent(&cwd, &caller.cwd, &caller.project);
-        let identity = sub_identity(&sub_id, &caller.id, &cwd, swarm.as_deref());
+        let identity = sub_identity(&sub_id, &caller.id, &cwd, swarm.as_deref().map(short_name));
 
         let (session_id, marker_line) = if adapters::uses_session_id(&profile.kind) {
             (new_uuid_v4(), String::new())
@@ -769,7 +771,7 @@ impl Hub {
             1,
         );
 
-        let no_wait = args.no_wait.unwrap_or(false);
+        let no_wait = args.no_wait.unwrap_or(false) || (swarm.is_some() && !asks_to_wait(args.timeout_seconds));
         let waiter = if !no_wait {
             at.add_waiter().ok()
         } else {
@@ -820,19 +822,12 @@ impl Hub {
                 exit_code: EXIT_DONE,
             });
         }
-        let mut out = self.wait_on_active_turn(
+        self.wait_on_active_turn(
             &at,
             waiter.unwrap(),
             args.timeout_seconds.unwrap_or(0.0),
             cancel,
-        )?;
-        if let Some(news) = news.filter(|_| alone) {
-            out.note = Some(match out.note {
-                Some(n) => format!("{n} {news}"),
-                None => news,
-            });
-        }
-        Ok(out)
+        )
     }
 
     fn run_spawn_and_follow(self: Arc<Self>, at: Arc<ActiveTurn>, mut sp: SpawnParams) {
@@ -1501,20 +1496,21 @@ impl Hub {
 
         let failed = matches!(status, "error" | "exited");
         let from_message = tr.origin.as_deref() == Some(ORIGIN_MESSAGE);
-        let (heard, how) = if !failed && self.is_direct(&at.sub_id) {
-            // The main agent hears of it once the whole swarm is quiet.
-            let waiters = at.finish_silently(out);
-            let n = waiters.len();
-            self.hold_result(&at.sub_id, waiters);
-            (true, format!("held, waiters={n}"))
-        } else {
-            let had_waiters = at.finish(out);
-            // Nobody asked for a turn that messages started.
-            (had_waiters || (from_message && !failed), format!("waiters={had_waiters}"))
-        };
+        let had_waiters = at.finish(out);
+        // The main agent hears of a swarm once all of it is quiet, except of a
+        // turn it waited for.
+        let later = !failed && !had_waiters && self.told_when_quiet(&at.sub_id, &at.parent);
+        if later {
+            self.hold_result(&at.sub_id);
+        }
+        // Nobody asked for a turn that other agents' messages started.
+        let unasked = from_message && at.parent.is_empty() && !failed;
+        let heard = had_waiters || later || unasked;
         (self.log)(&format!(
-            "subagent turn ended id={} turn={} status={status} took={took} {how}",
-            at.sub_id, tr.n
+            "subagent turn ended id={} turn={} status={status} took={took} waiters={had_waiters}{}",
+            at.sub_id,
+            tr.n,
+            if later { ", told when the swarm is quiet" } else { "" }
         ));
         if !heard {
             self.notify_parent_turn_done(at, &tr, text);
@@ -1595,20 +1591,12 @@ impl Hub {
     }
 
     fn notify_parent_blocked(self: &Arc<Self>, at: &ActiveTurn, screen: &str) {
-        let held = self.take_held(&at.sub_id);
-        if !held.is_empty() {
-            // It waits for this agent in a command, where no message reaches it.
-            for w in held {
-                w.deliver(at.blocked_outcome(screen.to_string()));
-            }
-            return;
-        }
         let (parent, parent_addr) = self.hears_of(at);
         if parent_addr.is_empty() {
             return;
         }
         let msg = format!(
-            "[huddle] subagent {} is blocked at a dialog:\n{screen}\n\nAnswer with huddle answer {} <keys>, or huddle stop / huddle close.",
+            "[huddle] subagent {} is blocked at a dialog:\n{screen}\n\nAnswer with huddle answer {} <keys>, or huddle stop / huddle destroy.",
             at.name, at.name
         );
         if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, &msg) {
@@ -1667,7 +1655,6 @@ impl Hub {
         };
 
         at.remove_waiter(&waiter);
-        self.drop_held(&waiter);
         result
     }
 
@@ -1691,9 +1678,10 @@ impl Hub {
     ) -> Result<TurnOutcome, HubError> {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let sub = self.resolve_sub_for_from(from, &args.name)?;
-        let starter = self.resolve_caller(from).map(|c| c.id).unwrap_or_default();
-        let (at, tr, _) = self.begin_turn(&sub, "send", &starter)?;
-        let no_wait = args.no_wait.unwrap_or(false);
+        let caller = self.resolve_caller(from).unwrap_or_default();
+        let (at, tr, _) = self.begin_turn(&sub, "send", &caller.id)?;
+        let swarm = self.swarm_of(&sub.id);
+        let no_wait = args.no_wait.unwrap_or(false) || (swarm.is_some() && !asks_to_wait(args.timeout_seconds));
         let waiter = if no_wait { None } else { at.add_waiter().ok() };
 
         let hub = Arc::clone(self);
@@ -1737,14 +1725,14 @@ impl Hub {
             hub.follow_turn_loop(&at_bg, updated);
         }));
 
-        if args.no_wait.unwrap_or(false) {
+        if no_wait {
             return Ok(TurnOutcome {
                 id: sub.id.clone(),
                 name: short_name(&sub.id).to_string(),
                 turn: at.turn_n,
                 status: "queued".to_string(),
                 took: None,
-                note: None,
+                note: swarm.map(|s| self.background_note(&s, &caller, short_name(&sub.id))),
                 text: None,
                 screen: None,
                 exit_code: EXIT_DONE,
@@ -1857,14 +1845,15 @@ impl Hub {
         Ok((at, tr, before))
     }
 
-    /// Starts a turn of `sub` with messages. `prompt` is asked for them once no
-    /// other turn can begin.
+    /// Starts a turn of `sub` with messages; `starter` is its main agent when one
+    /// of them is from it. `prompt` is asked for them once no other turn can begin.
     pub(crate) fn wake_sub(
         self: &Arc<Self>,
         sub: &AgentRecord,
+        starter: &str,
         prompt: impl FnOnce() -> Option<String>,
     ) -> Woken {
-        let Ok((at, tr, before)) = self.begin_turn(sub, ORIGIN_MESSAGE, "") else {
+        let Ok((at, tr, before)) = self.begin_turn(sub, ORIGIN_MESSAGE, starter) else {
             return Woken::Busy;
         };
         let guard = ActiveTurnGuard {
@@ -1921,6 +1910,9 @@ impl Hub {
         if out.exit_code != EXIT_TIMEOUT {
             let _turn_end = self.result_mu.lock().unwrap();
             self.withdraw_waiting(&sub.parent, &sub.id);
+            if out.exit_code != EXIT_BLOCKED {
+                self.seen_by(&sub.id, &self.resolve_caller(from).map(|c| c.id).unwrap_or_default());
+            }
         }
         Ok(out)
     }
@@ -1966,12 +1958,7 @@ impl Hub {
             .load_turn(&sub.id)
             .ok_or_else(|| HubError::refused(format!("{} has no turn", args.name)))?;
         if tr.is_terminal() {
-            let ended = idle_turn(&sub.id, &tr);
-            if let Some(waiter) = self.hold_waiter(&sub.id) {
-                let timeout = args.timeout_seconds.unwrap_or(0.0);
-                return self.wait_on_active_turn(&ended, waiter, timeout, cancel);
-            }
-            return Ok(self.outcome_from_turn(&ended, &tr));
+            return Ok(self.latest_outcome(&sub.id));
         }
 
         // Daemon may have restarted mid-turn: start a follower for the in-progress turn.
@@ -2050,6 +2037,7 @@ impl Hub {
         if latest.is_some_and(|tr| tr.n == n && tr.is_terminal()) {
             if let Some(caller) = self.resolve_caller(from) {
                 self.withdraw_waiting(&caller.id, &sub_id);
+                self.seen_by(&sub_id, &caller.id);
             }
         }
         Ok(ResultResponse {
@@ -2447,7 +2435,7 @@ impl Hub {
 }
 
 /// The main agent an agent belongs to, by its id.
-fn main_of(id: &str) -> &str {
+pub(crate) fn main_of(id: &str) -> &str {
     id.split('/').next().unwrap_or(id)
 }
 

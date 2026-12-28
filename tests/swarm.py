@@ -168,6 +168,7 @@ def grow():
     assert "With you in this swarm:\n- idx (Claude Code): indexes\n- gc (Claude Code): garbage collection\n" in welcome, welcome
     assert f"How you reach each other: section Swarms in {ROOT}/skills/huddle/SKILL.md" in welcome, welcome
     formed = next(n for n in notes("idx", "ran") if "huddle spawn claude -n gc" in n)
+    assert "It runs in the background in swarm idx." in formed and "huddle wait gc" in formed, formed
     assert "You are in swarm idx with it now." in formed and "- gc (Claude Code): garbage collection" in formed, formed
     assert "section Swarms in" in formed, formed
     wait("gc idle", lambda: states("idx").get("gc") == "idle")
@@ -276,14 +277,14 @@ def life():
     all_idle("idx")
     huddle("gc", "spawn", "claude", "-n", "sweep", "--no-wait", text="!sleep 12\n!answer swept")
     got("sweep", "Your task, from gc")
-    out = huddle("idx", "close", "gc")
+    out = huddle("idx", "destroy", "gc")
     assert "started by it: sweep" in out, out
     assert "sweep  [claude, working]  from idx" in huddle(None, "swarm", "ls", "idx")
     got("idx", "subagent sweep (claude) turn 1: done")
 
     all_idle("idx")
     step("closing the swarm leaves the main agent's own subagent")
-    out = huddle("boss", "swarm", "close", "idx")
+    out = huddle("boss", "swarm", "destroy", "idx")
     assert "idx still runs as your subagent" in out, out
     assert "huddle-idx" not in sh("herdr", "session", "list")
     assert huddle(None, "swarm", "ls") == "(no swarms)"
@@ -313,7 +314,7 @@ def alone():
     step("what an agent said last is not lost when it ends")
     before = len(notes("main"))
     huddle("boss", "send", "idx", "--no-wait", text="!sleep 1\n!answer famous last words")
-    wait("held", lambda: json.loads((T / "cfg/swarms/idx/swarm.json").read_text())["unreported"])
+    wait("held", lambda: json.loads((T / "cfg/swarms/boss~idx/swarm.json").read_text())["unreported"])
     for n in ("a", "b", "idx"):
         sh("herdr", "--session", pane(n)[0], "pane", "close", pane(n)[1])
     wait("last words", lambda: any("famous last words" in p for p in notes("main")[before:]))
@@ -332,7 +333,7 @@ def gone():
     assert set(states("idx")) == {"idx"}, states("idx")
     got("main", "swarm idx is quiet")
     step("a swarm ends with its last agent")
-    huddle("boss", "close", "idx")
+    huddle("boss", "destroy", "idx")
     wait("no swarm", lambda: huddle(None, "swarm", "ls") == "(no swarms)")
     wait("its session deleted", lambda: "huddle-idx" not in sh("herdr", "session", "list"), 15)
 
@@ -353,11 +354,26 @@ def formed():
     report = wait("report", lambda: next((p for p in notes("main")[before - 1:] if "swarm api is quiet" in p), None))
     assert "one is done" in report and "two is done" in report, report
 
-    step("a waiting send returns when the swarm is quiet, with the last answer")
-    out = huddle("boss", "send", "one", text=(
-        "!sh huddle spawn claude -n three --no-wait '!sleep 5'\n!answer not yet"))
-    assert "swarm api is quiet" in out, out
-    assert "ok" in out and "not yet" not in out, out
+    step("work given in a swarm runs in the background; wait is for one agent alone")
+    before = len(notes("main"))
+    t = time.time()
+    out = huddle("boss", "spawn", "claude", "-n", "slow", "--in", "api", text="!sleep 14\n!answer slow is done")
+    out += huddle("boss", "send", "one", text="!sleep 3\n!answer one again")
+    assert time.time() - t < 3 and out.count("Once your turn has ended") == 2 and "huddle wait one" in out, out
+    out = huddle("boss", "wait", "one")
+    assert "one again" in out and time.time() - t < 12, (out, time.time() - t)
+    report = wait("report", lambda: next((p for p in notes("main")[before:] if "swarm api is quiet" in p), None))
+    assert "slow is done" in report and "one again" not in report, report  # the wait has shown that one
+
+    step("the main agent can message its subagents, in a swarm or not")
+    before = len(notes("main"))
+    huddle("boss", "tell", "one", "!answer heard you")
+    assert "message from boss, your main agent." in got("one", "heard you")
+    wait("its answer", lambda: any("heard you" in p and "is quiet" in p for p in notes("main")[before:]))
+    huddle("boss", "spawn", "claude", "-n", "plain", text="!answer hello")
+    huddle("boss", "tell", "plain", "!answer plain heard you")
+    assert "Your final message goes back to it." in got("plain", "plain heard you")
+    got("main", "subagent plain (claude) turn 2: done")
 
 
 def back():
@@ -392,13 +408,34 @@ def back():
     assert "one" in huddle("boss", "swarm", "ls")
     huddle(None, "swarm", "new", "x", ok=False)
 
-    step("no more swarms than allowed; a closed one makes room")
+    step("another main agent may use the same names, and one name for two agents is refused")
+    sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
+    q = json.loads(sh("herdr", "--session", "t", "pane", "list"))["result"]["panes"][-1]["pane_id"]
+    sh("herdr", "--session", "t", "agent", "start", "other", "--kind", "claude", "--pane", q, "--timeout", "30000")
+    sh("huddle", "agents")
+    sh("huddle", "me", "--name", "one", "--doing", "testing", env={**ENV, "HERDR_PANE_ID": q, "HUDDLE_HERDR_SESSION": "t"})
+    other = {**ENV, "HERDR_PANE_ID": q, "HUDDLE_HERDR_SESSION": "t"}
+    sh("huddle", "swarm", "new", "api", env=other)
+    assert "you have a swarm api already" in sh("huddle", "swarm", "new", "api", env=other, ok=False)
+    assert "name one of these swarms: boss/api, one/api" in huddle(None, "swarm", "destroy", "api", ok=False)
+    assert "main agent one" in huddle(None, "swarm", "ls", "one/api")
+    out = huddle("boss", "tell", "one", "hi", ok=False)
+    assert "huddle tell boss/one" in out, out
+    huddle("boss", "tell", "boss/one", "by its full name")
+    got("one", "by its full name")
+    sh("huddle", "swarm", "destroy", "api", env=other)
+    assert "boss" in huddle(None, "swarm", "ls", "api")
+
+    step("destroy says what it means")
+    assert "close is now called destroy" in huddle("boss", "close", "two", ok=False)
+
+    step("no more swarms than allowed; a destroyed one makes room")
     for n in ("s2", "s3", "s4"):
         huddle("boss", "swarm", "new", n)
     assert "4 swarms are live" in huddle("boss", "swarm", "new", "s5", ok=False)
     for n in ("s2", "s3", "s4"):
-        huddle("boss" if n != "s4" else None, "swarm", "close", n)
-    got("main", "The user ended swarm s4")
+        huddle("boss" if n != "s4" else None, "swarm", "destroy", n)
+    got("main", "The user destroyed swarm s4")
 
     step("uninstalling huddle ends its swarms")
     out = sh("huddle", "uninstall", "--yes")

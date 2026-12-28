@@ -128,7 +128,7 @@ huddle update
 - **swarm** 是由 agent 起的 agent 组成的团队。每个 swarm 在后台有自己的 herdr session，
   不会占满你的侧边栏，你的主 agent 也能照常跟你说话。想看时用 `huddle swarm ls` 和
   `herdr session attach <session>`。swarm 需要 herdr，在 herdr-app 里工作时也一样。主 agent
-  重启后，用原来的名字就能接回它的 swarm；`huddle swarm close` 才会结束它。
+  重启后，用原来的名字就能接回它的 swarm；`huddle swarm destroy` 才会彻底结束它。
 - **消息不会打断你。** 发给某个 agent 的消息会等它空下来、并且你没在它的输入框里打字时
   才送进去。agent 长时间忙着时，只要运行 huddle 命令就会得知有消息在等，可以用
   `huddle inbox` 马上读到。
@@ -169,7 +169,7 @@ Windows 的配置目录是 `%APPDATA%\huddle`，macOS 和 Linux 的是 `~/.confi
 huddle peers                   # 本 session 的主 agent（在 herdr-app 和 herdr 之外运行时列出所有 session）
 huddle rename api-claude auth  # 给主 agent 改个更好懂的名字
 huddle swarm ls                # 所有 swarm：里面的 agent、频道和 herdr session
-huddle swarm close storage     # 结束一个 swarm 和里面的所有 agent
+huddle swarm destroy storage   # 彻底结束一个 swarm 和里面的所有 agent
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
 huddle update                  # 下载并安装最新的 release
@@ -180,7 +180,7 @@ huddle uninstall               # 撤销安装（--purge 会同时删掉 profile�
 ```
 
 agent 用的是 `huddle me`、`ask`、`tell`、`reply`、`inbox`、`spawn`、`send`、
-`wait`、`result`、`steer`、`stop`、`close`、`ls`、`peek`、`answer`、`swarm`、`channel` 和
+`wait`、`result`、`steer`、`stop`、`destroy`、`ls`、`peek`、`answer`、`swarm`、`channel` 和
 `say`，详见 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md)。
 
 ## 工作原理

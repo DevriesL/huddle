@@ -153,7 +153,7 @@ install need a restart.
   main agent can keep talking to you. Look in with `huddle swarm ls` and
   `herdr session attach <session>`. A swarm needs herdr, also when you work in
   herdr-app. It survives a restart of its main agent, which gets it back with
-  its name; `huddle swarm close` ends it.
+  its name; `huddle swarm destroy` ends it for good.
 - **Messages never interrupt you.** A message for an agent waits until it is
   free and you are not typing into it. An agent busy for a long time hears
   of what waits whenever it runs a huddle command, and can read it at once
@@ -202,7 +202,7 @@ You rarely need these; they are what your agents run.
 huddle peers                   # main agents in this session (every session when run outside herdr-app and herdr)
 huddle rename api-claude auth  # give a main agent a better name
 huddle swarm ls                # swarms: their agents, channels and herdr sessions
-huddle swarm close storage     # end a swarm and every agent in it
+huddle swarm destroy storage   # end a swarm for good, with every agent in it
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
 huddle update                  # download and install the latest release
@@ -213,7 +213,7 @@ huddle uninstall               # undo the install (--purge also removes profiles
 ```
 
 Agents use `huddle me`, `ask`, `tell`, `reply`, `inbox`, `spawn`, `send`,
-`wait`, `result`, `steer`, `stop`, `close`, `ls`, `peek`, `answer`, `swarm`,
+`wait`, `result`, `steer`, `stop`, `destroy`, `ls`, `peek`, `answer`, `swarm`,
 `channel` and `say`; see
 [SKILL.md](https://github.com/DevriesL/huddle/blob/main/skills/huddle/SKILL.md).
 

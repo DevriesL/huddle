@@ -107,7 +107,8 @@ fn main() {
         "result" => run_result(rest),
         "steer" => run_steer(rest),
         "stop" => run_stop(rest),
-        "close" => run_close(rest),
+        "destroy" => run_destroy(rest),
+        "close" => Err(exit_usage(CLOSE_RENAMED)),
         "ls" => run_ls(rest),
         "peek" => run_peek(rest),
         "answer" => run_answer(rest),
@@ -232,7 +233,7 @@ commands:
   result NAME [N | --turn N]                      print a subagent's saved turn output
   steer NAME [text...]                            add a note to a subagent mid-turn
   stop NAME                                       interrupt a subagent's running turn
-  close NAME                                      end and remove a subagent
+  destroy NAME                                    end a subagent for good, with all it knows
   ls [--json]                                     list your live subagents
   peek NAME [-n LINES]                            show a subagent's screen
   answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
@@ -240,7 +241,7 @@ commands:
   swarm new SWARM [goal...]                       form a swarm (main agents)
   swarm add SWARM NAME...                         bring running subagents into a swarm (main agents)
   swarm goal [SWARM] [--set TEXT]                 show or set a swarm's goal
-  swarm close SWARM                               end a swarm and the agents in it
+  swarm destroy SWARM                             end a swarm for good, with every agent in it
   say CHANNEL [text...]                           say something in a channel of your swarm
   channel ls [--all]                              list the channels, their members and pins
   channel new CHANNEL [NAME...] [--pin TEXT]      open a channel and invite agents to it
@@ -694,6 +695,8 @@ fn run_reply(args: &[String]) -> Result<(), CliErr> {
     Ok(())
 }
 
+const ANSWER_COMES: &str = "Its answer comes to you once your turn has ended.";
+
 fn run_spawn(args: &[String]) -> Result<(), CliErr> {
     let mut name = String::new();
     let mut desc = String::new();
@@ -768,9 +771,9 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
     };
     if out.status == "queued" {
         eprintln!(
-            "[huddle] {} starting; its answer will be delivered to you{}",
+            "[huddle] {} is starting. {}",
             out.name,
-            out.note.map(|n| format!(". {n}")).unwrap_or_default()
+            out.note.unwrap_or_else(|| ANSWER_COMES.into())
         );
         return Ok(());
     }
@@ -829,8 +832,10 @@ fn run_send(args: &[String]) -> Result<(), CliErr> {
     };
     if out.status == "queued" {
         eprintln!(
-            "[huddle] turn {} for {} queued; its answer will be delivered to you",
-            out.turn, out.name
+            "[huddle] turn {} of {} begins. {}",
+            out.turn,
+            out.name,
+            out.note.unwrap_or_else(|| ANSWER_COMES.into())
         );
         return Ok(());
     }
@@ -1087,13 +1092,15 @@ fn parse_pos_int(cmd: &str, label: &str, raw: &str) -> Result<i64, CliErr> {
     }
 }
 
-fn run_close(args: &[String]) -> Result<(), CliErr> {
+const CLOSE_RENAMED: &str = "huddle: close is now called destroy. It ends the agent for good, with its conversation and all it has read. An idle agent costs no tokens. huddle destroy NAME, huddle swarm destroy SWARM";
+
+fn run_destroy(args: &[String]) -> Result<(), CliErr> {
     if args.len() != 1 || args[0] == "-h" || args[0] == "--help" {
         if args.first().is_some_and(|a| a == "-h" || a == "--help") {
-            println!("usage: huddle close NAME");
+            println!("usage: huddle destroy NAME");
             return Ok(());
         }
-        return Err(exit_usage("usage: huddle close NAME"));
+        return Err(exit_usage("usage: huddle destroy NAME"));
     }
     let res: CloseResult = client::call(
         OP_CLOSE,
@@ -1101,7 +1108,7 @@ fn run_close(args: &[String]) -> Result<(), CliErr> {
             name: args[0].clone(),
         }),
     )?;
-    eprintln!("[huddle] closed {}", res.id);
+    eprintln!("[huddle] destroyed {}", res.id);
     if !res.passed.is_empty() {
         let names: Vec<&str> = res.passed.iter().map(|p| hub::short_name(p)).collect();
         eprintln!("[huddle] still running, started by it: {}", names.join(", "));
@@ -1333,7 +1340,7 @@ usage: huddle swarm ls [SWARM]
        huddle swarm new SWARM [goal...]
        huddle swarm add SWARM NAME...
        huddle swarm goal [SWARM] [--set TEXT]
-       huddle swarm close SWARM
+       huddle swarm destroy SWARM
 A goal of - is read from stdin; --set \"\" clears it.";
 
 fn run_swarm(args: &[String]) -> Result<(), CliErr> {
@@ -1357,7 +1364,8 @@ fn run_swarm(args: &[String]) -> Result<(), CliErr> {
     };
     let rest = words.get(1..).unwrap_or_default();
     match (action, words.len()) {
-        ("ls", 0 | 1) | ("close", 1) => {}
+        ("ls", 0 | 1) | ("destroy", 1) => {}
+        ("close", _) => return Err(exit_usage(CLOSE_RENAMED)),
         ("goal", 0 | 1) => {
             if let Some(text) = vals.remove("--set") {
                 req.n = 1;

@@ -9,7 +9,7 @@ use crate::hub::{short_name, trim_cap, DeliveryItem, Hub, HubError, LABEL_PARENT
 use crate::ipc::*;
 use crate::messages::display_name;
 use crate::paths;
-use crate::subagents::{is_valid_sub_name, TurnWaiter, CLI_ENDED_EVERY, SESSION_DOWN};
+use crate::subagents::{is_valid_sub_name, CLI_ENDED_EVERY, SESSION_DOWN};
 use crate::transcript;
 use crate::util::{atomic_write_private, now_unix_f64};
 use miniserde::json::{self, Array, Object, Value};
@@ -82,8 +82,6 @@ pub(crate) struct Swarm {
     blocked_told: Vec<String>,
     /// Since when its herdr session does not answer.
     down_since: Option<Instant>,
-    /// Commands of the owner that wait for one of its agents.
-    held: Vec<(String, Arc<TurnWaiter>)>,
 }
 
 /// One line of a channel's log. `by` is empty for huddle's announcements.
@@ -290,8 +288,15 @@ fn channel_name(name: &str) -> Result<&str, HubError> {
 impl Hub {
     // --- Records ---
 
-    fn swarm_file(&self, name: &str, file: &str) -> PathBuf {
-        self.swarms_dir.join(name).join(file)
+    // A swarm is known by "<main agent>/<name>", as its agents are: two main agents
+    // may both have a swarm "fix". What agents read shows the name alone.
+
+    fn swarm_dir(&self, swarm: &str) -> PathBuf {
+        self.swarms_dir.join(paths::agent_key(swarm))
+    }
+
+    fn swarm_file(&self, swarm: &str, file: &str) -> PathBuf {
+        self.swarm_dir(swarm).join(file)
     }
 
     pub(crate) fn load_swarms(&self) {
@@ -300,7 +305,7 @@ impl Hub {
         };
         let mut swarms = self.swarms.lock().unwrap();
         for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
+            let name = e.file_name().to_string_lossy().replace('~', "/");
             let Ok(raw) = fs::read_to_string(self.swarm_file(&name, "swarm.json")) else {
                 continue;
             };
@@ -325,7 +330,7 @@ impl Hub {
         }
         let path = self.swarm_file(name, "swarm.json");
         let text = format!("{}\n", json::to_string(&s.to_value()));
-        let saved = fs::create_dir_all(self.swarms_dir.join(name))
+        let saved = fs::create_dir_all(self.swarm_dir(name))
             .map_err(|e| e.to_string())
             .and_then(|_| atomic_write_private(&path, text.as_bytes()));
         if let Err(e) = saved {
@@ -525,7 +530,7 @@ impl Hub {
             let s = swarms.get(swarm);
             s.map(|s| (s.goal.clone(), s.goal_by.clone())).unwrap_or_default()
         };
-        let mut out = format!("[huddle] You are in swarm {swarm}.");
+        let mut out = format!("[huddle] You are in swarm {}.", short_name(swarm));
         if !goal.is_empty() {
             out.push_str(&format!("\n\nIts goal, from {}:\n{goal}", short_name(&by)));
         }
@@ -541,12 +546,13 @@ impl Hub {
     }
 
     /// What a turn started by messages begins with: where its final message goes.
-    pub(crate) fn wake_note(&self, id: &str) -> String {
+    /// `asked`: the main agent's own message is among them.
+    pub(crate) fn wake_note(&self, id: &str, asked: bool) -> String {
         let swarms = self.swarms.lock().unwrap();
         let Some((_, s)) = swarms.iter().find(|(_, s)| s.member(id).is_some()) else {
             return String::new();
         };
-        if s.member(id).is_some_and(|m| m.parent == s.owner) {
+        if asked || s.member(id).is_some_and(|m| m.parent == s.owner) {
             format!(
                 "[huddle] Once the whole swarm is quiet, {} gets the last final message you wrote: this turn's takes the place of the one before. huddle say and huddle tell reach the others; no answer is needed.\n\n",
                 s.owner
@@ -558,36 +564,41 @@ impl Hub {
 
     // --- Forming, joining, leaving ---
 
+    /// Forms swarm `name` of main agent `owner` and returns its key.
     fn form_swarm(
         &self,
         name: &str,
         owner: &str,
         creator: &str,
         goal: &str,
-    ) -> Result<(), HubError> {
+    ) -> Result<String, HubError> {
         channel_name(name)?;
+        let key = format!("{owner}/{name}");
         if !self.backend.has_herdr() {
             return Err(HubError::refused(
                 "a swarm runs in herdr, and herdr is not installed on this machine",
             ));
         }
         let max = config::load().map_err(HubError::Internal)?.limits.max_swarms;
-        let taken: Vec<String> =
+        let mut taken: Vec<String> =
             self.backend.herdr_session_list().into_iter().map(|s| s.name).collect();
-        let session = numbered(&format!("huddle-{name}"), |s| taken.iter().any(|t| t == s));
-        {
+        let session = {
             let mut swarms = self.swarms.lock().unwrap();
-            if swarms.contains_key(name) {
-                return Err(HubError::refused(format!("there is a swarm {name} already")));
+            if swarms.contains_key(&key) {
+                return Err(HubError::refused(format!("you have a swarm {name} already")));
             }
             if swarms.len() as i64 >= max {
                 let live: Vec<&str> = swarms.keys().map(String::as_str).collect();
                 return Err(HubError::refused(format!(
-                    "{} are live, the most there can be: {}. End one first with huddle swarm close",
+                    "{} are live, the most there can be: {}. One has to be destroyed first (huddle swarm destroy)",
                     count(live.len(), "swarm"),
                     live.join(", ")
                 )));
             }
+            // Short, since it is part of a socket's path, and those may have little
+            // more than 100 characters. Another main agent may be forming one, too.
+            taken.extend(swarms.values().map(|s| s.session.clone()));
+            let session = numbered(&format!("huddle-{name}"), |s| taken.iter().any(|t| t == s));
             let s = Swarm {
                 owner: owner.into(),
                 creator: creator.into(),
@@ -598,22 +609,23 @@ impl Hub {
                 ..Default::default()
             };
             // Holds the name while its session starts.
-            swarms.insert(name.to_string(), s);
-        }
+            swarms.insert(key.clone(), s);
+            session
+        };
         let started = self.backend.start_herdr_session(&session);
-        // Saves it, unless it was closed in the meantime.
-        let open = self.with_swarm(name, |_| ()).is_some();
+        // Saves it, unless it was destroyed in the meantime.
+        let open = self.with_swarm(&key, |_| ()).is_some();
         if started.is_err() || !open {
-            self.swarms.lock().unwrap().remove(name);
-            let _ = fs::remove_dir_all(self.swarms_dir.join(name));
+            self.swarms.lock().unwrap().remove(&key);
+            let _ = fs::remove_dir_all(self.swarm_dir(&key));
             let _ = self.backend.delete_herdr_session(&session);
             return Err(match started {
                 Err(e) => HubError::Internal(e.to_string()),
-                Ok(()) => HubError::refused(format!("swarm {name} was closed while it started")),
+                Ok(()) => HubError::refused(format!("swarm {name} was destroyed while it started")),
             });
         }
-        (self.log)(&format!("formed swarm {name} owner={owner} creator={creator} session={session}"));
-        Ok(())
+        (self.log)(&format!("formed swarm {key} creator={creator} session={session}"));
+        Ok(key)
     }
 
     /// The swarm that the agent `caller` is about to start belongs to: the one a
@@ -630,14 +642,16 @@ impl Hub {
             return self.swarm_of_main(&caller.id, wanted).map(Some);
         }
         if let Some(own) = self.swarm_of(&caller.id) {
-            if !wanted.is_empty() && wanted != own {
-                return Err(HubError::refused(format!("you are in swarm {own}, not {wanted}")));
+            if !wanted.is_empty() && wanted != short_name(&own) {
+                return Err(HubError::refused(format!("you are in swarm {}, not {wanted}", short_name(&own))));
             }
             return Ok(Some(own));
         }
         let taken: Vec<String> = self.swarms.lock().unwrap().keys().cloned().collect();
-        let name = numbered(trim_cap(short_name(&caller.id), 21).as_str(), |n| taken.iter().any(|t| t == n));
-        self.form_swarm(&name, &caller.parent, &caller.id, "")?;
+        let name = numbered(&trim_cap(short_name(&caller.id), 21), |n| {
+            taken.contains(&format!("{}/{n}", caller.parent))
+        });
+        let swarm = self.form_swarm(&name, &caller.parent, &caller.id, "")?;
         let me = Member {
             id: caller.id.clone(),
             parent: caller.parent.clone(),
@@ -646,8 +660,8 @@ impl Hub {
             kind: caller.kind.clone(),
             about: caller.description.clone(),
         };
-        self.with_swarm(&name, |s| s.enter(me));
-        Ok(Some(name))
+        self.with_swarm(&swarm, |s| s.enter(me));
+        Ok(Some(swarm))
     }
 
     /// Keeps a place in `swarm` for an agent that is about to start. Returns the
@@ -664,13 +678,15 @@ impl Hub {
         self.with_swarm(swarm, |s| {
                 if s.member(id).is_some() {
                     return Err(HubError::refused(format!(
-                        "there is an agent {} in swarm {swarm} already",
-                        short_name(id)
+                        "there is an agent {} in swarm {} already",
+                        short_name(id),
+                        short_name(swarm)
                     )));
                 }
                 if s.members.len() as i64 >= max {
                     return Err(HubError::refused(format!(
-                        "swarm {swarm} has {} agents, the most it can have; close one first",
+                        "swarm {} has {} agents, the most it can have; one has to be destroyed first",
+                        short_name(swarm),
                         s.members.len()
                     )));
                 }
@@ -683,7 +699,7 @@ impl Hub {
                 });
                 Ok(s.session.clone())
             })
-            .unwrap_or_else(|| Err(HubError::refused(format!("swarm {swarm} has ended"))))
+            .unwrap_or_else(|| Err(HubError::refused(format!("swarm {} has ended", short_name(swarm)))))
     }
 
     /// The CLI of agent `id` is ready for its task: it is in `general` from now on.
@@ -746,10 +762,7 @@ impl Hub {
     /// parent. Returns the swarm and those agents.
     pub(crate) fn leave_swarm(self: &Arc<Self>, id: &str, how: &str) -> Option<(String, Vec<String>)> {
         let swarm = self.swarm_of(id)?;
-        let (ready, parent, orphans, waiters) = self.with_swarm(&swarm, |s| {
-            let (mine, rest) = std::mem::take(&mut s.held).into_iter().partition(|(h, _)| h == id);
-            s.held = rest;
-            let mine: Vec<(String, Arc<TurnWaiter>)> = mine;
+        let (ready, parent, orphans) = self.with_swarm(&swarm, |s| {
             let gone = s.members.iter().position(|m| m.id == id).map(|i| s.members.remove(i))?;
             for c in s.channels.values_mut() {
                 c.members.retain(|m| m != id);
@@ -760,11 +773,8 @@ impl Hub {
                 m.parent = gone.parent.clone();
                 orphans.push((m.id.clone(), m.addr.clone()));
             }
-            Some((gone.ready, gone.parent, orphans, mine))
+            Some((gone.ready, gone.parent, orphans))
         })??;
-        for (_, w) in waiters {
-            w.deliver(self.latest_outcome(id));
-        }
         self.drop_waiting(id, None);
         for (_, addr) in &orphans {
             self.relabel(addr, &parent);
@@ -785,7 +795,7 @@ impl Hub {
             "add" => self.swarm_add(caller, &a),
             "ls" => self.swarm_ls(caller, &a.swarm),
             "goal" => self.swarm_goal(caller, &a),
-            "close" => self.swarm_close(caller, &a.swarm),
+            "destroy" => self.swarm_destroy(caller, &a.swarm),
             "say" => self.say(caller, &a.channel, &a.text),
             _ => self.channel_op(caller, &a),
         }?;
@@ -797,14 +807,14 @@ impl Hub {
         let swarms = self.swarms.lock().unwrap();
         let own: Vec<&String> =
             swarms.iter().filter(|(_, s)| s.owner == owner).map(|(n, _)| n).collect();
-        if let Some(n) = own.iter().find(|n| **n == wanted) {
+        if let Some(n) = own.iter().find(|n| short_name(n) == wanted || **n == wanted) {
             return Ok(n.to_string());
         }
         match own.as_slice() {
             [] => Err(HubError::refused("you have no swarm; huddle swarm new <name> forms one")),
             [one] if wanted.is_empty() => Ok(one.to_string()),
             _ => {
-                let list = own.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+                let list = own.iter().map(|n| short_name(n)).collect::<Vec<_>>().join(", ");
                 Err(HubError::refused(if wanted.is_empty() {
                     format!("you have several swarms, name one of them: {list}")
                 } else {
@@ -824,22 +834,29 @@ impl Hub {
         match caller {
             Some(c) if c.tier == "main" => Ok((self.swarm_of_main(&c.id, wanted)?, None)),
             Some(c) => match self.swarm_of(&c.id) {
-                Some(own) if wanted.is_empty() || wanted == own => Ok((own, Some(c.id.clone()))),
-                Some(own) => Err(HubError::refused(format!("you are in swarm {own}, not {wanted}"))),
+                Some(own) if wanted.is_empty() || wanted == short_name(&own) => {
+                    Ok((own, Some(c.id.clone())))
+                }
+                Some(own) => Err(HubError::refused(format!(
+                    "you are in swarm {}, not {wanted}",
+                    short_name(&own)
+                ))),
                 None => Err(HubError::refused(
                     "you are in no swarm; one forms when you start an agent with huddle spawn",
                 )),
             },
             None => {
                 let swarms = self.swarms.lock().unwrap();
-                let one = (wanted.is_empty() && swarms.len() == 1)
-                    .then(|| swarms.keys().next().cloned())
-                    .flatten();
-                let name = one.unwrap_or_else(|| wanted.to_string());
-                if swarms.contains_key(&name) {
-                    return Ok((name, None));
+                let fits = |n: &&String| wanted.is_empty() || *n == wanted || short_name(n) == wanted;
+                let found: Vec<&String> = swarms.keys().filter(fits).collect();
+                match found.as_slice() {
+                    [one] => Ok((one.to_string(), None)),
+                    [] => Err(HubError::refused("no such swarm; huddle swarm ls lists them")),
+                    several => {
+                        let list = several.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ");
+                        Err(HubError::refused(format!("name one of these swarms: {list}")))
+                    }
                 }
-                Err(HubError::refused("name a swarm; huddle swarm ls lists them"))
             }
         }
     }
@@ -866,7 +883,7 @@ impl Hub {
         for n in &a.names {
             let sub = self.resolve_sub_of_caller(&c, n)?;
             if let Some(s) = self.swarm_of(&sub.id) {
-                return Err(HubError::refused(format!("{n} is in swarm {s} already")));
+                return Err(HubError::refused(format!("{n} is in swarm {} already", short_name(&s))));
             }
             let welcome = self.welcome(&swarm, &sub.id);
             let me = Member {
@@ -885,13 +902,13 @@ impl Hub {
                 full
             });
             if full != Some(false) {
-                return Err(HubError::refused(format!("swarm {swarm} is full")));
+                return Err(HubError::refused(format!("swarm {} is full", short_name(&swarm))));
             }
             self.announce(&swarm, &sub.id, &format!("{} added {}", short_name(&c.id), self.who(&sub.id)));
             self.deliver_all(vec![self.queue_for(&sub.id, "", false, &welcome)]);
             added.push(sub.id);
         }
-        Ok(format!("{} joined swarm {swarm}.", names(&added)))
+        Ok(format!("{} joined swarm {}.", names(&added), short_name(&swarm)))
     }
 
     fn swarm_goal(self: &Arc<Self>, caller: Option<AgentRecord>, a: &SwarmArgs) -> Result<String, HubError> {
@@ -919,16 +936,16 @@ impl Hub {
             let swarms = self.swarms.lock().unwrap();
             let s = swarms.get(&swarm).ok_or_else(|| HubError::refused("the swarm has ended"))?;
             return Ok(if s.goal.is_empty() {
-                format!("Swarm {swarm} has no goal.")
+                format!("Swarm {} has no goal.", short_name(&swarm))
             } else {
-                format!("Goal of swarm {swarm}, from {}:\n{}", short_name(&s.goal_by), s.goal)
+                format!("Goal of swarm {}, from {}:\n{}", short_name(&swarm), short_name(&s.goal_by), s.goal)
             });
         };
         let text = if text.is_empty() { "(none any more)" } else { text };
         let line = format!("{} set the goal: {text}", short_name(&by));
         self.log_line(&swarm, GENERAL, "", &line);
         // Whoever muted `general` gets it as well.
-        let msg = format!("[huddle] new goal of swarm {swarm}, from {}.\n\n{text}", short_name(&by));
+        let msg = format!("[huddle] new goal of swarm {}, from {}.\n\n{text}", short_name(&swarm), short_name(&by));
         self.deliver_all(members.iter().map(|m| self.queue_for(m, "", false, &msg)).collect());
         Ok(format!("Set. {} told.", count(members.len(), "agent")))
     }
@@ -958,7 +975,8 @@ impl Hub {
                 ""
             };
             let mut out = format!(
-                "{name}  [{}]  main agent {owner}{gone}\n    see it: herdr session attach {session}",
+                "{}  [{}]  main agent {owner}{gone}\n    see it: herdr session attach {session}",
+                short_name(&name),
                 count(members.len(), "agent")
             );
             if !goal.is_empty() {
@@ -1001,12 +1019,12 @@ impl Hub {
         Ok(blocks.join("\n"))
     }
 
-    fn swarm_close(self: &Arc<Self>, caller: Option<AgentRecord>, wanted: &str) -> Result<String, HubError> {
+    fn swarm_destroy(self: &Arc<Self>, caller: Option<AgentRecord>, wanted: &str) -> Result<String, HubError> {
         if caller.as_ref().is_some_and(|c| c.tier != "main") {
-            return Err(HubError::refused("only the main agent of a swarm ends it"));
+            return Err(HubError::refused("only the main agent of a swarm destroys it"));
         }
         if wanted.is_empty() {
-            return Err(HubError::refused("name the swarm to end; huddle swarm ls lists them"));
+            return Err(HubError::refused("name the swarm to destroy; huddle swarm ls lists them"));
         }
         let (swarm, _) = self.seat(&caller, wanted)?;
         if let Some(c) = &caller {
@@ -1019,12 +1037,13 @@ impl Hub {
         let (members, kept) = self.end_swarm(&swarm).map_err(HubError::Internal)?;
         let addr = self.current_addr_for_target(&owner, "");
         if caller.is_none() && !addr.is_empty() {
-            let text = format!("[huddle] The user ended swarm {swarm}.");
+            let text = format!("[huddle] The user destroyed swarm {}.", short_name(&swarm));
             self.enqueue(&owner, &addr, &text).map_err(HubError::Internal)?;
         }
         Ok(format!(
-            "Ended swarm {swarm}{}{}.",
-            if members.is_empty() { String::new() } else { format!(" and closed {}", names(&members)) },
+            "Destroyed swarm {}{}{}.",
+            short_name(&swarm),
+            if members.is_empty() { String::new() } else { format!(" with {} and all they knew", names(&members)) },
             if kept.is_empty() {
                 String::new()
             } else {
@@ -1043,7 +1062,7 @@ impl Hub {
         let (closed, kept): (Vec<Member>, Vec<Member>) =
             s.members.into_iter().partition(|m| m.addr.is_empty() || m.addr.starts_with(&inside));
         for m in &closed {
-            self.finalize_sub_turn_on_close(&m.id, "The swarm was closed.");
+            self.finalize_sub_turn_on_close(&m.id, "The swarm was destroyed.");
             self.withdraw_waiting(&s.owner, &m.id);
             self.drop_waiting(&m.id, None);
             self.terms.write().unwrap().remove(&m.addr);
@@ -1051,11 +1070,8 @@ impl Hub {
         for m in &kept {
             self.drop_waiting(&m.id, None);
         }
-        for (id, w) in s.held {
-            w.deliver(self.latest_outcome(&id));
-        }
         let res = self.backend.delete_herdr_session(&s.session);
-        if let Err(e) = fs::remove_dir_all(self.swarms_dir.join(swarm)) {
+        if let Err(e) = fs::remove_dir_all(self.swarm_dir(swarm)) {
             (self.log)(&format!("remove the records of swarm {swarm} failed: {e}"));
         }
         (self.log)(&format!("ended swarm {swarm}"));
@@ -1146,10 +1162,30 @@ impl Hub {
         }
         let mut head = format!("[huddle] private message from {}", self.who(&me.id));
         if target == owner {
-            head.push_str(&format!(", your subagent in swarm {swarm}"));
+            head.push_str(&format!(", your subagent in swarm {}", short_name(&swarm)));
         }
         self.deliver_all(vec![self.queue_for(&target, "", false, &format!("{head}.\n\n{text}"))]);
         Ok(TellResult { to: short_name(&target).to_string(), replaced: false })
+    }
+
+    /// A message from a main agent to one of its subagents, in a swarm or not. It
+    /// starts a turn when the subagent is idle, and waits for that otherwise.
+    pub(crate) fn tell_sub(
+        self: &Arc<Self>,
+        main: &AgentRecord,
+        sub: &AgentRecord,
+        text: &str,
+    ) -> Result<TellResult, HubError> {
+        let back = if self.swarm_of(&sub.id).is_some() {
+            ""
+        } else {
+            " Your final message goes back to it."
+        };
+        let msg = format!("[huddle] message from {}, your main agent.{back}\n\n{text}", main.id);
+        let mut item = self.queue_for(&sub.id, "", false, &msg);
+        item.sender = main.id.clone();
+        self.deliver_all(vec![item]);
+        Ok(TellResult { to: short_name(&sub.id).to_string(), replaced: false })
     }
 
     fn channel_op(self: &Arc<Self>, caller: Option<AgentRecord>, a: &SwarmArgs) -> Result<String, HubError> {
@@ -1397,9 +1433,9 @@ impl Hub {
         MemberState::Idle
     }
 
-    /// Whether the end of this turn waits for the swarm to be quiet: the main
-    /// agent hears of the agents it started only then. Keeps who waits for it.
-    pub(crate) fn hold_result(&self, id: &str, waiters: Vec<Arc<TurnWaiter>>) {
+    /// Keeps the end of a turn of `id` for the report the main agent gets once
+    /// the swarm is quiet.
+    pub(crate) fn hold_result(&self, id: &str) {
         let Some(swarm) = self.swarm_of(id) else {
             return;
         };
@@ -1408,52 +1444,41 @@ impl Hub {
             if !s.unreported.iter().any(|u| u == id) {
                 s.unreported.push(id.into());
             }
-            s.held.extend(waiters.into_iter().map(|w| (id.to_string(), w)));
         });
     }
 
-    /// The main agent closes `id` and needs no report of it.
-    pub(crate) fn forget_result(&self, id: &str) {
+    /// `who` has seen how the last turn of `id` ended: no report of it is due if
+    /// that is its main agent.
+    pub(crate) fn seen_by(&self, id: &str, who: &str) {
         if let Some(swarm) = self.swarm_of(id) {
-            self.with_swarm(&swarm, |s| s.unreported.retain(|u| u != id));
+            self.with_swarm(&swarm, |s| {
+                if s.owner == who {
+                    s.unreported.retain(|u| u != id);
+                }
+            });
         }
     }
 
-    /// Whether `id` is in a swarm and was started by the main agent itself.
-    pub(crate) fn is_direct(&self, id: &str) -> bool {
+    /// Whether the main agent hears of a turn of `id` once the swarm is quiet: it
+    /// started that agent itself, or asked for that turn.
+    pub(crate) fn told_when_quiet(&self, id: &str, starter: &str) -> bool {
         let swarms = self.swarms.lock().unwrap();
         swarms
             .values()
-            .any(|s| s.member(id).is_some_and(|m| m.parent == s.owner))
+            .any(|s| s.member(id).is_some_and(|m| m.parent == s.owner || starter == s.owner))
     }
 
-    /// Waits along with a result that is being held, if one is.
-    pub(crate) fn hold_waiter(&self, id: &str) -> Option<Arc<TurnWaiter>> {
-        let mut swarms = self.swarms.lock().unwrap();
-        let s = swarms.values_mut().find(|s| s.unreported.iter().any(|u| u == id))?;
-        let w = TurnWaiter::new();
-        s.held.push((id.to_string(), Arc::clone(&w)));
-        Some(w)
-    }
-
-    /// Takes those who wait for the held result of `id`.
-    pub(crate) fn take_held(&self, id: &str) -> Vec<Arc<TurnWaiter>> {
-        let mut swarms = self.swarms.lock().unwrap();
-        let mut out = Vec::new();
-        for s in swarms.values_mut() {
-            let (mine, rest): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut s.held).into_iter().partition(|(h, _)| h == id);
-            s.held = rest;
-            out.extend(mine.into_iter().map(|(_, w)| w));
-        }
-        out
-    }
-
-    pub(crate) fn drop_held(&self, w: &Arc<TurnWaiter>) {
-        let mut swarms = self.swarms.lock().unwrap();
-        for s in swarms.values_mut() {
-            s.held.retain(|(_, h)| !Arc::ptr_eq(h, w));
-        }
+    /// What `caller` is told when it gave agent `name` work in a swarm.
+    pub(crate) fn background_note(&self, swarm: &str, caller: &AgentRecord, name: &str) -> String {
+        let when = if caller.tier == "main" {
+            "Once your turn has ended and nobody in the swarm works any more, its answer comes to you"
+        } else {
+            "Its answer comes to you once your turn has ended"
+        };
+        format!(
+            "It runs in the background in swarm {}. {when}. To wait for it alone: huddle wait {name}",
+            short_name(swarm)
+        )
     }
 
     pub(crate) fn swarm_loop(self: Arc<Self>) {
@@ -1575,12 +1600,17 @@ impl Hub {
         let mut blocked = Vec::new();
         let mut quiet = true;
         for m in &members {
-            // It went on by itself: the main agent hears how that ends, too.
+            // It went on by itself: the main agent hears how that ends, too. Right
+            // after a turn, "working" may only be herdr's status coming late.
+            let rested = |t: crate::subagents::TurnRecord| {
+                t.ended.is_some_and(|e| now_unix_f64() - e > QUIET.as_secs_f64())
+            };
             if m.parent == owner
                 && !self.has_active_turn(&m.id)
                 && self.agent_named(&m.id).is_some_and(|a| a.state == "working")
+                && self.load_turn(&m.id).is_some_and(rested)
             {
-                self.hold_result(&m.id, Vec::new());
+                self.hold_result(&m.id);
             }
             match self.member_state(m) {
                 MemberState::Busy => quiet = false,
@@ -1589,7 +1619,7 @@ impl Hub {
             }
         }
         let owner_addr = self.agent_named(&owner).map(|a| a.terminal);
-        let (reported, held) = {
+        let reported = {
             let mut swarms = self.swarms.lock().unwrap();
             let Some(s) = swarms.get_mut(swarm) else { return };
             let news = !s.unreported.is_empty() || blocked.iter().any(|b| !told.contains(b));
@@ -1604,13 +1634,14 @@ impl Hub {
             }
             s.quiet_since = None;
             s.blocked_told = blocked.clone();
-            let out = (std::mem::take(&mut s.unreported), std::mem::take(&mut s.held));
+            let out = std::mem::take(&mut s.unreported);
             self.save_swarm(swarm, s);
             out
         };
 
         let mut note = format!(
-            "swarm {swarm} is quiet: nobody in it works ({}) and no message waits.",
+            "swarm {} is quiet: nobody in it works ({}) and no message waits.",
+            short_name(swarm),
             count(members.len(), "agent")
         );
         if !blocked.is_empty() {
@@ -1619,37 +1650,16 @@ impl Hub {
                 names(&blocked)
             ));
         }
-        let mut open: Vec<&String> = reported.iter().collect();
-        for (id, w) in &held {
-            let mut out = self.latest_outcome(id);
-            out.note = Some(match out.note {
-                Some(n) => format!("{n} {note}"),
-                None => note.clone(),
-            });
-            w.deliver(out);
-            open.retain(|o| *o != id);
-        }
         (self.log)(&format!(
-            "swarm {swarm} is quiet: reported={} waiters={} blocked={}",
+            "swarm {swarm} is quiet: reported={} blocked={}",
             names(&reported),
-            held.len(),
             names(&blocked)
         ));
-        if open.is_empty() && (blocked.is_empty() || !held.is_empty()) {
-            return;
-        }
         let addr = owner_addr.unwrap_or_default();
-        self.report(swarm, &owner, &addr, &note, open.into_iter());
+        self.report(swarm, &owner, &addr, &note, &reported);
     }
 
-    fn report<'a>(
-        self: &Arc<Self>,
-        swarm: &str,
-        owner: &str,
-        addr: &str,
-        note: &str,
-        ids: impl Iterator<Item = &'a String>,
-    ) {
+    fn report(self: &Arc<Self>, swarm: &str, owner: &str, addr: &str, note: &str, ids: &[String]) {
         let mut msg = format!("[huddle] {note}");
         for id in ids {
             let out = self.latest_outcome(id);
@@ -1679,8 +1689,8 @@ impl Hub {
         };
         let addr = self.current_addr_for_target(&owner, "");
         if !ids.is_empty() && !addr.is_empty() {
-            let note = format!("swarm {swarm} ended: its last agent is gone.");
-            self.report(swarm, &owner, &addr, &note, ids.iter());
+            let note = format!("swarm {} ended: its last agent is gone.", short_name(swarm));
+            self.report(swarm, &owner, &addr, &note, &ids);
         }
     }
 }

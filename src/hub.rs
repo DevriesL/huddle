@@ -292,7 +292,7 @@ pub(crate) struct DeliveryItem {
     op_id: Option<String>,
     /// The agent whose tell or ask this is, or the subagent this notice is
     /// about. Each has at most one message waiting for a given target.
-    sender: String,
+    pub(crate) sender: String,
     /// The question id when this is an agent's ask.
     qid: String,
     /// Messages from agents and huddle's notices share one prompt with the others
@@ -1322,7 +1322,7 @@ impl Hub {
             && (!self.list_subs_in(&old_id, "").is_empty() || self.owns_swarm(&old_id))
         {
             return Err(HubError::refused(format!(
-                "{old_id} has subagents or a swarm; close them first (huddle ls, huddle close, huddle swarm close)"
+                "{old_id} has subagents or a swarm; they have to be destroyed first (huddle ls, huddle destroy, huddle swarm destroy)"
             )));
         }
         let others: BTreeSet<String> = self
@@ -2140,7 +2140,15 @@ impl Hub {
         };
         let mut ids = Vec::new();
         let mut text = String::new();
-        let woken = self.wake_sub(&sub, || {
+        // A turn its main agent asked for is that one's to hear of.
+        let main = crate::subagents::main_of(&sub.id);
+        let asked = {
+            let qs = self.q_mu.lock().unwrap();
+            let waiting = qs.queues.get(&item.target_id);
+            waiting.is_some_and(|tq| tq.items.iter().any(|i| !i.quiet && i.sender == main))
+        };
+        let starter = if asked { main } else { "" };
+        let woken = self.wake_sub(&sub, starter, || {
             let batch = self.take_batch(&item.target_id);
             // The one this was about may be gone, with a request from a desktop
             // app next: that follows its turn itself.
@@ -2148,7 +2156,7 @@ impl Hub {
                 return None;
             }
             ids = batch.iter().map(|i| i.id.clone()).collect();
-            text = format!("{}{}", self.wake_note(&sub.id), batch_text(&batch, None));
+            text = format!("{}{}", self.wake_note(&sub.id, asked), batch_text(&batch, None));
             Some(text.clone())
         });
         let shown = matches!(woken, Woken::Failed(_))
@@ -2283,7 +2291,19 @@ impl Hub {
             return self.tell_in_swarm(c, &args.to, &args.text);
         }
         let scope = self.caller_scope(from, caller.as_ref());
-        let target = self.resolve_main_in_scope(&args.to, &scope)?;
+        let target = self.resolve_main_in_scope(&args.to, &scope);
+        if let Some(ref c) = caller {
+            if let Ok(sub) = self.resolve_sub_of_caller(c, &args.to) {
+                if args.to != sub.id && target.as_ref().is_ok_and(|t| t.id != c.id) {
+                    return Err(HubError::refused(format!(
+                        "{0} is a main agent here and one of your subagents too. The subagent is {1}: huddle tell {1}. A question reaches the main agent: huddle ask {0}",
+                        args.to, sub.id
+                    )));
+                }
+                return self.tell_sub(c, &sub, &args.text);
+            }
+        }
+        let target = target?;
         if let Some(ref c) = caller {
             if c.id == target.id {
                 return Err(HubError::refused("that is you"));
@@ -2772,14 +2792,16 @@ impl Hub {
             Some(ref c) => self.resolve_sub_of_caller(c, name)?,
         };
         if target.tier == "sub" {
-            self.finalize_sub_turn_on_close(&target.id, "The subagent was closed.");
+            self.finalize_sub_turn_on_close(&target.id, "The subagent was destroyed.");
             // The parent closing it needs no news of it any more.
             if let Some(ref c) = caller {
                 self.withdraw_waiting(&c.id, &target.id);
             }
         }
-        self.forget_result(&target.id);
-        let left = self.leave_swarm(&target.id, "was closed");
+        if let Some(ref c) = caller {
+            self.seen_by(&target.id, &c.id);
+        }
+        let left = self.leave_swarm(&target.id, "was destroyed");
         self.kill_and_remove(&target.terminal)
             .map_err(HubError::Internal)?;
         self.terms.write().unwrap().remove(&target.terminal);

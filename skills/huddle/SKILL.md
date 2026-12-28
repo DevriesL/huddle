@@ -133,8 +133,9 @@ huddle ls                    # your subagents: state, turn, elapsed time
 huddle peek auth-fix         # the bottom of its screen
 huddle steer auth-fix "The staging database is down until 3pm."   # note into the running turn
 huddle stop auth-fix         # interrupt the turn; it keeps its context
-huddle result auth-fix       # a finished turn's final message again (also after close)
-huddle close auth-fix        # done with it
+huddle result auth-fix       # a finished turn's final message again (also after destroy)
+huddle tell auth-fix "The API freeze is lifted."   # a message: starts a turn when it is idle, else waits for that
+huddle destroy auth-fix      # end it for good, with its conversation and all it has read
 ```
 
 - `spawn` and `send` wait for the turn and print the final message.
@@ -142,9 +143,9 @@ huddle close auth-fix        # done with it
   the turn ends. The task's output file stays empty until then, so wait for
   the notification (`huddle ls` / `huddle peek` show progress).
   **Codex, Kimi, Grok, agy, Qoder CLI, Pi**: add `--no-wait`; the result arrives as a
-  `[huddle] subagent ...` message when you are idle. Only a subagent's
+  `[huddle] subagent ...` message once your turn has ended. Only a subagent's
   latest such message waits, and none comes once `huddle wait` or
-  `huddle result` has shown you that turn or once you close the subagent.
+  `huddle result` has shown you that turn or once you destroy the subagent.
 - One turn at a time per subagent. While a turn runs, use `steer`, `stop`, or
   `huddle wait <name>`.
 - Exit codes of spawn/send/wait: 0 done; 3 interrupted; 4 error; 5 blocked at
@@ -162,7 +163,9 @@ huddle close auth-fix        # done with it
   midway to report or to ask something in its reply. That reply is the
   result; continue with `huddle send`.
 - Limits (your user can change them): 4 live subagents per main agent, 10 in
-  total, not counting those in swarms. Close the ones you no longer need.
+  total, not counting those in swarms.
+- A subagent keeps its conversation until it is destroyed: `huddle send` goes on
+  where it stopped. While idle it uses memory but no tokens.
 
 ## If you are a subagent
 
@@ -184,11 +187,11 @@ sets one up:
 
 ```bash
 huddle swarm new storage "Move every store to one row format; see docs/rows.md"
-huddle spawn codex -n redis -d "Redis store" --in storage --no-wait "..."
+huddle spawn codex -n redis -d "Redis store" --in storage "..."   # returns at once
 huddle swarm add storage auth-fix   # bring in a subagent that runs already
 huddle swarm ls                     # its agents, what they do, its goal and channels
 huddle swarm goal storage --set "Two row formats; see docs/rows.md"
-huddle swarm close storage          # end it with every agent in it
+huddle swarm destroy storage        # end it for good, with every agent in it
 ```
 
 - The goal is optional. Whoever formed the swarm and the main agent can set
@@ -199,6 +202,11 @@ huddle swarm close storage          # end it with every agent in it
   its prompt.
 - Whoever starts an agent gets its answers and its dialogs. When that agent
   ends, whoever started it takes over the agents it had started.
+- In a swarm, `spawn` and `send` run in the background on every CLI: they return
+  at once, and the answer comes as a message. A main agent gets it once its own
+  turn has ended and the whole swarm is quiet. `huddle wait <name>` waits for
+  the current turn of that one agent only and prints its answer.
+- Two main agents may each have a swarm of the same name.
 - Limits (your user can change them): 4 swarms, 32 agents in each.
 
 **The main agent** is in no channel. It works with the agents it started
@@ -207,8 +215,7 @@ itself, as with any subagent, and hears from a swarm when:
 - the whole swarm is quiet: nobody works and no message waits. It then gets
   the last final message of each agent it started itself; `huddle result NAME
   N` shows an earlier turn's. Quiet does not mean finished: they may have
-  stopped for want of an answer. A waiting `spawn`, `send` or `wait` returns at
-  that moment;
+  stopped for want of an answer;
 - one of those agents sends it a message with `huddle tell main`, is blocked
   at a dialog, or exits.
 
