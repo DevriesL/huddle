@@ -4,7 +4,7 @@ use crate::config::{self, Profile};
 use crate::hub::{
     short_name, slug, trim_cap, Hub, HubError, WakeSignal, LABEL_DESCRIPTION, LABEL_DOING,
     LABEL_HERDR_AGENT, LABEL_ID, LABEL_KIND, LABEL_MANAGED, LABEL_PARENT, LABEL_PARENT_PANE,
-    LABEL_PROFILE, LABEL_PROJECT, LABEL_TIER,
+    LABEL_PROFILE, LABEL_PROJECT, LABEL_TIER, NEWS_DIALOG,
 };
 use crate::ipc::{
     AgentRecord, AnswerArgs, AnswerResult, FromInfo, PeekArgs, PeekResult, ResultArgs,
@@ -168,6 +168,12 @@ pub struct TurnRecord {
 }
 
 impl TurnRecord {
+    /// "done after 5s.", with what there is to say about it.
+    pub(crate) fn how_it_ended(&self) -> String {
+        let note = self.note.as_deref().filter(|n| !n.is_empty());
+        format!("{} after {}.{}", self.status, self.took(), note.map(|n| format!(" {n}")).unwrap_or_default())
+    }
+
     fn to_value(&self) -> Value {
         use crate::ipc::*;
         let mut o = Object::new();
@@ -320,13 +326,16 @@ fn opt_non_empty(s: String) -> Option<String> {
 }
 
 struct TurnWaiter {
+    /// The agent that waits.
+    who: String,
     slot: Mutex<Option<TurnOutcome>>,
     cvar: Condvar,
 }
 
 impl TurnWaiter {
-    fn new() -> Arc<Self> {
+    fn new(who: &str) -> Arc<Self> {
         Arc::new(Self {
+            who: who.to_string(),
             slot: Mutex::new(None),
             cvar: Condvar::new(),
         })
@@ -399,14 +408,14 @@ impl ActiveTurn {
         self.state.lock().unwrap().finished
     }
 
-    fn add_waiter(&self) -> Result<Arc<TurnWaiter>, TurnOutcome> {
+    fn add_waiter(&self, who: &str) -> Result<Arc<TurnWaiter>, TurnOutcome> {
         let mut st = self.state.lock().unwrap();
         if st.finished {
             if let Some(ref out) = st.final_outcome {
                 return Err(out.clone());
             }
         }
-        let w = TurnWaiter::new();
+        let w = TurnWaiter::new(who);
         st.waiters.push(Arc::clone(&w));
         Ok(w)
     }
@@ -441,7 +450,8 @@ impl ActiveTurn {
         true
     }
 
-    fn finish(&self, out: TurnOutcome) -> bool {
+    /// Ends the turn for those who wait for it, and returns them.
+    fn finish(&self, out: TurnOutcome) -> Vec<String> {
         let waiters = {
             let mut st = self.state.lock().unwrap();
             st.finished = true;
@@ -451,7 +461,7 @@ impl ActiveTurn {
         for w in &waiters {
             w.deliver(out.clone());
         }
-        !waiters.is_empty()
+        waiters.iter().map(|w| w.who.clone()).collect()
     }
 }
 
@@ -773,7 +783,7 @@ impl Hub {
 
         let no_wait = args.no_wait.unwrap_or(false) || (channel.is_some() && !asks_to_wait(args.timeout_seconds));
         let waiter = if !no_wait {
-            at.add_waiter().ok()
+            at.add_waiter(&caller.id).ok()
         } else {
             None
         };
@@ -1495,25 +1505,18 @@ impl Hub {
         };
 
         let failed = matches!(status, "error" | "exited");
-        let from_message = tr.origin.as_deref() == Some(ORIGIN_MESSAGE);
-        let had_waiters = at.finish(out);
-        // The main agent hears of work in a channel with a goal once the channel is
-        // quiet, except of a turn it waited for.
-        if had_waiters {
-            self.seen_by(&at.sub_id, main_of(&at.sub_id));
-        }
-        let later = !failed && !had_waiters && self.hold_result(&at.sub_id, &at.parent, tr.n);
-        // Nobody asked for a turn that other agents' messages started.
-        let unasked = from_message && at.parent.is_empty() && !failed;
-        let heard = had_waiters || later || unasked;
+        let waited = at.finish(out);
+        // The main agent hears of work in a channel with a goal once that is quiet.
+        let (later, now) = self.turn_over(&at.sub_id, &at.parent, &tr, failed, &waited);
         (self.log)(&format!(
-            "subagent turn ended id={} turn={} status={status} took={took} waiters={had_waiters}{}",
+            "subagent turn ended id={} turn={} status={status} took={took} waiters={}{}",
             at.sub_id,
             tr.n,
+            !waited.is_empty(),
             if later { ", told when its channel is quiet" } else { "" }
         ));
-        if !heard {
-            self.notify_parent_turn_done(at, &tr, text);
+        for who in now {
+            self.tell_turn_done(&who, at, &tr, text);
         }
     }
 
@@ -1550,73 +1553,45 @@ impl Hub {
         self.outcome_from_turn(&idle_turn(sub_id, &tr), &tr)
     }
 
-    /// How turn `n` of `sub_id` ended. Only the last one is known in full.
-    pub(crate) fn outcome_of(&self, sub_id: &str, n: i64) -> TurnOutcome {
-        let last = self.latest_outcome(sub_id);
-        if last.turn == n {
-            return last;
-        }
-        TurnOutcome {
-            turn: n,
-            status: "done".to_string(),
-            took: None,
-            note: None,
-            text: fs::read_to_string(self.result_path(sub_id, n)).ok().and_then(opt_non_empty),
-            screen: None,
-            ..last
-        }
+    /// The final message of turn `n` of `sub_id`.
+    pub(crate) fn final_message(&self, sub_id: &str, n: i64) -> Option<String> {
+        // The last one may have been added to.
+        self.latest_outcome(sub_id);
+        fs::read_to_string(self.result_path(sub_id, n)).ok().and_then(opt_non_empty)
     }
 
-    /// Whoever started the turn, or the agent's parent now if that one is gone.
-    fn hears_of(&self, at: &ActiveTurn) -> (String, String) {
-        for id in [at.parent.clone(), self.parent_now(&at.sub_id, &at.parent)] {
-            let addr = self.current_addr_for_target(&id, "");
-            if !id.is_empty() && !addr.is_empty() {
-                return (id, addr);
-            }
-        }
-        Default::default()
+    /// `who`, or whoever has taken agent `id` over if that one is gone, and its
+    /// address.
+    fn hears_of(&self, id: &str, who: &str) -> Option<(String, String)> {
+        [who.to_string(), self.parent_now(id, who)].into_iter().find_map(|w| {
+            let addr = self.current_addr_for_target(&w, "");
+            (!w.is_empty() && !addr.is_empty()).then_some((w, addr))
+        })
     }
 
-    fn notify_parent_turn_done(self: &Arc<Self>, at: &ActiveTurn, tr: &TurnRecord, text: &str) {
-        let (parent, parent_addr) = self.hears_of(at);
-        if parent_addr.is_empty() {
+    fn tell_turn_done(self: &Arc<Self>, who: &str, at: &ActiveTurn, tr: &TurnRecord, text: &str) {
+        let Some((who, addr)) = self.hears_of(&at.sub_id, who) else {
             return;
-        }
-        let mut head = format!(
-            "[huddle] subagent {} ({}) turn {}: {} after {}.",
-            at.name,
-            at.profile,
-            tr.n,
-            tr.status,
-            tr.took()
-        );
-        if let Some(ref note) = tr.note {
-            if !note.is_empty() {
-                head.push(' ');
-                head.push_str(note);
-            }
-        }
-        let msg = if text.is_empty() {
-            head
-        } else {
-            format!("{head} Its final message:\n\n{text}")
         };
-        if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, &msg) {
-            (self.log)(&format!("enqueue subagent notice to {parent} failed: {e}"));
+        let mut msg =
+            format!("[huddle] subagent {} ({}) turn {}: {}", at.name, at.profile, tr.n, tr.how_it_ended());
+        if !text.is_empty() {
+            msg.push_str(&format!(" Its final message:\n\n{text}"));
+        }
+        if let Err(e) = self.enqueue_sub_notice(&who, &addr, &at.sub_id, tr.n, &msg) {
+            (self.log)(&format!("enqueue subagent notice to {who} failed: {e}"));
         }
     }
 
     fn notify_parent_blocked(self: &Arc<Self>, at: &ActiveTurn, screen: &str) {
-        let (parent, parent_addr) = self.hears_of(at);
-        if parent_addr.is_empty() {
+        let Some((parent, parent_addr)) = self.hears_of(&at.sub_id, &at.parent) else {
             return;
-        }
+        };
         let msg = format!(
             "[huddle] subagent {} is blocked at a dialog:\n{screen}\n\nAnswer with huddle answer {} <keys>, or huddle stop / huddle destroy.",
             at.name, at.name
         );
-        if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, &msg) {
+        if let Err(e) = self.enqueue_sub_notice(&parent, &parent_addr, &at.sub_id, NEWS_DIALOG, &msg) {
             (self.log)(&format!("enqueue subagent blocked notice to {parent} failed: {e}"));
         }
     }
@@ -1697,10 +1672,10 @@ impl Hub {
         let sub = self.resolve_sub_for_from(from, &args.name)?;
         let caller = self.resolve_caller(from).unwrap_or_default();
         let (at, tr, _) = self.begin_turn(&sub, "send", &caller.id)?;
-        self.turn_counts_for(&sub.id, self.handed_down(&caller.id, &sub.id));
+        self.turn_counts_for(&sub.id, self.handed_down(&caller.id, &sub.id), vec![caller.id.clone()]);
         let background = self.in_background(&sub.id);
         let no_wait = args.no_wait.unwrap_or(false) || (background && !asks_to_wait(args.timeout_seconds));
-        let waiter = if no_wait { None } else { at.add_waiter().ok() };
+        let waiter = if no_wait { None } else { at.add_waiter(&caller.id).ok() };
 
         let hub = Arc::clone(self);
         let at_bg = Arc::clone(&at);
@@ -1863,8 +1838,8 @@ impl Hub {
         Ok((at, tr, before))
     }
 
-    /// Starts a turn of `sub` with messages; `starter` is its main agent when one
-    /// of them is from it. `prompt` is asked for them once no other turn can begin.
+    /// Starts a turn of `sub` with messages, which `prompt` is asked for once no
+    /// other turn can begin. `starter` is for a subagent that works alone.
     pub(crate) fn wake_sub(
         self: &Arc<Self>,
         sub: &AgentRecord,
@@ -1923,13 +1898,15 @@ impl Hub {
     ) -> Result<TurnOutcome, HubError> {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let sub = self.resolve_sub_for_from(from, &args.name)?;
-        let out = self.wait_turn(&sub, args, cancel)?;
-        // What the wait shows supersedes the subagent's news still waiting.
+        let who = self.resolve_caller(from).map(|c| c.id).unwrap_or_default();
+        let out = self.wait_turn(&sub, &who, args, cancel)?;
+        // What the wait shows needs no telling any more.
         if out.exit_code != EXIT_TIMEOUT {
             let _turn_end = self.result_mu.lock().unwrap();
-            self.withdraw_waiting(&sub.parent, &sub.id);
-            if out.exit_code != EXIT_BLOCKED {
-                self.seen_by(&sub.id, &self.resolve_caller(from).map(|c| c.id).unwrap_or_default());
+            let blocked = out.exit_code == EXIT_BLOCKED;
+            self.withdraw_waiting(&who, &sub.id, Some(if blocked { NEWS_DIALOG } else { out.turn }));
+            if !blocked {
+                self.seen_by(&sub.id, Some(out.turn), &who);
             }
         }
         Ok(out)
@@ -1938,12 +1915,13 @@ impl Hub {
     fn wait_turn(
         self: &Arc<Self>,
         sub: &AgentRecord,
+        who: &str,
         args: WaitArgs,
         cancel: &AtomicBool,
     ) -> Result<TurnOutcome, HubError> {
         let existing = self.active_turns.lock().unwrap().get(&sub.id).cloned();
         if let Some(at) = existing {
-            let waiter = match at.add_waiter() {
+            let waiter = match at.add_waiter(who) {
                 Ok(w) => w,
                 Err(done) => return Ok(done),
             };
@@ -1989,7 +1967,7 @@ impl Hub {
             sub.terminal.clone(),
             tr.n,
         );
-        let waiter = at.add_waiter().ok().unwrap();
+        let waiter = at.add_waiter(who).ok().unwrap();
         {
             let mut turns = self.active_turns.lock().unwrap();
             turns.insert(sub.id.clone(), Arc::clone(&at));
@@ -2051,12 +2029,10 @@ impl Hub {
         let data = fs::read_to_string(self.result_path(&sub_id, n)).map_err(|_| {
             HubError::refused(format!("{} has no finished turn {n}", args.name))
         })?;
-        // Its last turn's answer supersedes the subagent's news still waiting.
-        if latest.is_some_and(|tr| tr.n == n && tr.is_terminal()) {
-            if let Some(caller) = self.resolve_caller(from) {
-                self.withdraw_waiting(&caller.id, &sub_id);
-                self.seen_by(&sub_id, &caller.id);
-            }
+        // What the caller sees here needs no telling any more.
+        if let Some(caller) = self.resolve_caller(from) {
+            self.withdraw_waiting(&caller.id, &sub_id, Some(n));
+            self.seen_by(&sub_id, Some(n), &caller.id);
         }
         Ok(ResultResponse {
             id: sub_id,

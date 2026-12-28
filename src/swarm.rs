@@ -8,11 +8,11 @@
 
 use crate::backend::{BackendError, KIND_HERDR};
 use crate::config;
-use crate::hub::{short_name, DeliveryItem, Hub, HubError, LABEL_PARENT};
+use crate::hub::{short_name, DeliveryItem, Hub, HubError, LABEL_PARENT, NEWS, NEWS_DIALOG};
 use crate::ipc::*;
 use crate::messages::{collapse_excerpt, display_name};
 use crate::paths;
-use crate::subagents::{is_valid_sub_name, main_of, CLI_ENDED_EVERY, SESSION_DOWN};
+use crate::subagents::{is_valid_sub_name, main_of, TurnRecord, CLI_ENDED_EVERY, SESSION_DOWN};
 use crate::transcript;
 use crate::util::{atomic_write_private, now_unix_f64};
 use miniserde::json::{self, Array, Object, Value};
@@ -32,6 +32,9 @@ const RECENT: usize = 10;
 /// How long nothing may happen before a channel counts as quiet. herdr's status
 /// reaches huddle up to three seconds late.
 const QUIET: Duration = Duration::from_secs(5);
+/// How long the last word of an agent that went on by itself may take to show in
+/// its transcript.
+const LAST_WORD: Duration = Duration::from_secs(10);
 /// What `huddle channel` takes for a command, so no channel is called that.
 pub(crate) const VERBS: &[&str] = &[
     "new", "goal", "pin", "invite", "join", "leave", "mute", "unmute", "archive", "unarchive", "ls",
@@ -45,6 +48,18 @@ struct Pin {
     text: String,
 }
 
+/// The end of a turn that the main agent has yet to hear of.
+#[derive(Clone, Default, PartialEq)]
+struct Due {
+    id: String,
+    n: i64,
+    /// "done after 5s."
+    how: String,
+    /// The channel with whose report its final message came already, for a turn
+    /// that counted for several.
+    with: String,
+}
+
 #[derive(Clone, Default)]
 struct Channel {
     /// What is worked on here. Only the main agent sets it.
@@ -55,8 +70,9 @@ struct Channel {
     pins: Vec<Pin>,
     next_pin: i64,
     /// The last turn each agent did for this channel, as far as the main agent is
-    /// to hear of it and has not yet.
-    unreported: Vec<(String, i64)>,
+    /// to hear of it and has not yet. Those of `general` counted for no work and
+    /// ended while the main agent was away.
+    unreported: Vec<Due>,
 
     // Not saved:
     quiet_since: Option<Instant>,
@@ -68,6 +84,13 @@ impl Channel {
     /// Whether the main agent waits for this channel to be quiet.
     fn is_work(&self) -> bool {
         !self.goal.is_empty() && !self.archived
+    }
+
+    /// Keeps a turn to be told of, in place of an earlier one of that agent.
+    fn hold(&mut self, due: &Due) {
+        self.quiet_since = None;
+        self.unreported.retain(|d| d.id != due.id);
+        self.unreported.push(due.clone());
     }
 }
 
@@ -86,6 +109,10 @@ struct Member {
     into: String,
     /// The channels its present turn counts for, or its last one.
     channels: Vec<String>,
+    /// Who asked for that turn and is to get its final message: agents that sent
+    /// it work or a message of their own. Nobody asked when only other agents of
+    /// the swarm said something.
+    asked: Vec<String>,
 }
 
 #[derive(Default)]
@@ -98,6 +125,8 @@ pub(crate) struct Swarm {
     // Not saved:
     /// Since when its herdr session does not answer.
     down_since: Option<Instant>,
+    /// Agents that went on by themselves, and when that was last seen.
+    restless: BTreeMap<String, Instant>,
 }
 
 /// One line of a channel's log. `by` is empty for huddle's announcements.
@@ -149,6 +178,7 @@ impl Swarm {
             put_str(&mut o, "about", &m.about);
             put_str(&mut o, "into", &m.into);
             put_str_vec(&mut o, "channels", &m.channels);
+            put_str_vec(&mut o, "asked", &m.asked);
             o
         });
         o.insert("members".into(), members);
@@ -169,10 +199,12 @@ impl Swarm {
                 o
             });
             o.insert("pins".into(), pins);
-            let unreported = objects(&c.unreported, |(id, n)| {
+            let unreported = objects(&c.unreported, |d| {
                 let mut o = Object::new();
-                put_str(&mut o, "id", id);
-                put_i64(&mut o, "n", *n);
+                put_str(&mut o, "id", &d.id);
+                put_i64(&mut o, "n", d.n);
+                put_str(&mut o, "how", &d.how);
+                put_str(&mut o, "with", &d.with);
                 o
             });
             o.insert("unreported".into(), unreported);
@@ -192,7 +224,12 @@ impl Swarm {
                 by: get_str(p, "by"),
                 text: get_str(p, "text"),
             });
-            let unreported = from_objects(c, "unreported", |u| (get_str(u, "id"), get_i64(u, "n")));
+            let unreported = from_objects(c, "unreported", |u| Due {
+                id: get_str(u, "id"),
+                n: get_i64(u, "n"),
+                how: get_str(u, "how"),
+                with: get_str(u, "with"),
+            });
             (
                 get_str(c, "name"),
                 Channel {
@@ -218,6 +255,7 @@ impl Swarm {
                 about: get_str(m, "about"),
                 into: get_str(m, "into"),
                 channels: get_str_vec(m, "channels"),
+                asked: get_str_vec(m, "asked"),
             }),
             channels: channels.into_iter().collect(),
             ..Default::default()
@@ -263,9 +301,12 @@ impl Swarm {
         self.members.push(m);
     }
 
-    /// The channels with a goal, still open, that `id` is in.
+    /// The channels with a goal, still open, that `id` is in or starts into.
     fn work_of(&self, id: &str) -> Vec<String> {
-        let mine = |(_, c): &(&String, &Channel)| c.is_work() && c.members.iter().any(|m| m == id);
+        let Some(m) = self.member(id) else {
+            return Vec::new();
+        };
+        let mine = |(n, c): &(&String, &Channel)| c.is_work() && in_channel(c, n, m);
         self.channels.iter().filter(mine).map(|(n, _)| n.clone()).collect()
     }
 
@@ -274,13 +315,23 @@ impl Swarm {
         let open = |n: &&String| self.channels.get(*n).is_some_and(Channel::is_work);
         names.iter().filter(open).cloned().collect()
     }
+
+    /// The main agent `owner` no longer waits for channel `ch` to be quiet: a turn
+    /// that still counts for it is told when it ends, as if it had asked for it.
+    fn let_go(&mut self, owner: &str, ch: &str) {
+        for m in &mut self.members {
+            if m.parent == owner && m.channels.iter().any(|c| c == ch) {
+                add(&mut m.asked, &[owner.to_string()]);
+            }
+        }
+    }
 }
 
 fn names(ids: &[String]) -> String {
     ids.iter().map(|i| short_name(i)).collect::<Vec<_>>().join(", ")
 }
 
-fn add(to: &mut Vec<String>, more: &[String]) {
+pub(crate) fn add(to: &mut Vec<String>, more: &[String]) {
     for m in more {
         if !to.contains(m) {
             to.push(m.clone());
@@ -328,6 +379,15 @@ fn channel_name(name: &str) -> Result<(), HubError> {
     Err(HubError::refused(format!(
         "{name:?} cannot be a channel's name: use a-z, 0-9 and -, starting with a letter, 24 at most, and not a command of huddle channel"
     )))
+}
+
+fn none_to_replace(args: &TellArgs) -> Result<(), HubError> {
+    if args.replace != Some(true) {
+        return Ok(());
+    }
+    Err(HubError::refused(
+        "not sent: --replace is for messages between main agents; those within your swarm all arrive, so send it without",
+    ))
 }
 
 impl Hub {
@@ -511,23 +571,31 @@ impl Hub {
 
     // --- What a turn counts for ---
 
-    /// The present turn of `id`, or the one about to begin, counts for `channels`.
-    pub(crate) fn turn_counts_for(&self, id: &str, channels: Vec<String>) {
+    /// The turn of `id` that begins counts for `channels`, and `asked` asked for it.
+    /// Returns what was recorded for the turn before.
+    pub(crate) fn turn_counts_for(
+        &self,
+        id: &str,
+        channels: Vec<String>,
+        asked: Vec<String>,
+    ) -> Option<(Vec<String>, Vec<String>)> {
         self.with_swarm(main_of(id), |s| {
-            if let Some(m) = s.member_mut(id) {
-                m.channels = channels;
-            }
-        });
+            s.member_mut(id).map(|m| {
+                (std::mem::replace(&mut m.channels, channels), std::mem::replace(&mut m.asked, asked))
+            })
+        })
+        .flatten()
     }
 
     /// Messages that `id` read in the middle of a turn count for it as well.
-    pub(crate) fn turn_counts_also(&self, id: &str, channels: &[String]) {
-        if channels.is_empty() {
+    pub(crate) fn turn_counts_also(&self, id: &str, channels: &[String], asked: &[String]) {
+        if channels.is_empty() && asked.is_empty() {
             return;
         }
         self.with_swarm(main_of(id), |s| {
             if let Some(m) = s.member_mut(id) {
                 add(&mut m.channels, channels);
+                add(&mut m.asked, asked);
             }
         });
     }
@@ -697,28 +765,38 @@ impl Hub {
     }
 
     /// What a turn started by messages begins with: where its final message goes.
-    /// `starter` is who asked for it, if it was no other agent's own message.
-    pub(crate) fn wake_note(&self, id: &str, starter: &str) -> String {
+    pub(crate) fn wake_note(&self, id: &str) -> String {
         let owner = main_of(id);
-        let Some((work, told)) = self
+        let Some((work, asked, told)) = self
             .see(owner, |s| {
-                s.member(id).map(|m| (s.open_work(&m.channels), m.parent == owner || starter == owner))
+                s.member(id).map(|m| {
+                    let told = m.parent == owner || m.asked.iter().any(|a| a == owner);
+                    (s.open_work(&m.channels), m.asked.clone(), told)
+                })
             })
             .flatten()
         else {
             return String::new();
         };
-        let goes = if told && !work.is_empty() {
-            format!(
+        let mut goes = Vec::new();
+        let in_report = told && !work.is_empty();
+        if in_report {
+            goes.push(format!(
                 "Once channel {} is quiet, {owner} gets the last final message you wrote for it: this turn's takes the place of the one before.",
                 work.join(" and ")
-            )
-        } else if !starter.is_empty() {
-            format!("The final message of this turn goes to {}.", short_name(starter))
-        } else {
-            "Nobody receives the final message of this turn.".into()
-        };
-        format!("[huddle] {goes} huddle say and huddle tell reach the others; no answer is needed.\n\n")
+            ));
+        }
+        let to: Vec<String> = asked.into_iter().filter(|a| !in_report || a != owner).collect();
+        if !to.is_empty() {
+            goes.push(format!("The final message of this turn goes to {}.", names(&to)));
+        }
+        if goes.is_empty() {
+            goes.push("Nobody receives the final message of this turn.".into());
+        }
+        format!(
+            "[huddle] {} huddle say and huddle tell reach the others; no answer is needed.\n\n",
+            goes.join(" ")
+        )
     }
 
     // --- Coming and going ---
@@ -740,28 +818,30 @@ impl Hub {
                 "agents that work together run in herdr, and herdr is not installed on this machine",
             ));
         }
+        if !wanted.is_empty() {
+            let known = self.see(&owner, |s| s.channels.get(wanted).map(|c| need_open(c, wanted)));
+            known.flatten().unwrap_or_else(|| {
+                Err(HubError::refused(format!(
+                    "no channel {wanted:?}; huddle channel new {wanted} opens it, huddle channel lists them"
+                )))
+            })?;
+        }
         self.ensure_swarm(&owner);
         if caller.tier == "sub" {
             self.bring_in(&owner, caller);
         }
+        if !wanted.is_empty() {
+            return Ok(Some(wanted.to_string()));
+        }
         let now = self.turn_channels(&caller.id);
-        self.edit(&owner, |s| {
-            if wanted.is_empty() {
-                let here = s.open_work(&now).into_iter().next();
-                return Ok(Some(here.unwrap_or_else(|| GENERAL.into())));
-            }
-            let c = s.channels.get(wanted).ok_or_else(|| {
-                HubError::refused(format!(
-                    "no channel {wanted:?}; huddle channel new {wanted} opens it, huddle channel lists them"
-                ))
-            })?;
-            need_open(c, wanted)?;
-            Ok(Some(wanted.to_string()))
-        })
+        let here = self.see(&owner, |s| s.open_work(&now).into_iter().next()).flatten();
+        Ok(Some(here.unwrap_or_else(|| GENERAL.into())))
     }
 
     /// Makes a subagent that runs already one of the swarm. It keeps its own pane.
     fn bring_in(self: &Arc<Self>, owner: &str, sub: &AgentRecord) {
+        // Alone it had its work from its main agent only.
+        let asked = if self.has_active_turn(&sub.id) { vec![sub.parent.clone()] } else { Vec::new() };
         let new = self.with_swarm(owner, |s| {
             if s.member(&sub.id).is_some() {
                 return false;
@@ -773,6 +853,7 @@ impl Hub {
                 ready: true,
                 kind: sub.kind.clone(),
                 about: sub.description.clone(),
+                asked,
                 ..Default::default()
             });
             true
@@ -813,6 +894,7 @@ impl Hub {
                 about: about.into(),
                 into: into.into(),
                 channels,
+                asked: vec![parent.into()],
                 ..Default::default()
             });
             Ok(s.session.clone())
@@ -916,6 +998,8 @@ impl Hub {
     /// them.
     pub(crate) fn leave_swarm(self: &Arc<Self>, id: &str, how: &str) -> Vec<String> {
         let owner = main_of(id).to_string();
+        // No turn ends meanwhile: its answer would go to an agent that is gone.
+        let turn_end = self.result_mu.lock().unwrap();
         let left = self.with_swarm(&owner, |s| {
             let i = s.members.iter().position(|m| m.id == id)?;
             let gone = s.members.remove(i);
@@ -924,51 +1008,78 @@ impl Hub {
                 c.muted.retain(|m| m != id);
             }
             let mut orphans = Vec::new();
-            for m in s.members.iter_mut().filter(|m| m.parent == id) {
-                m.parent = gone.parent.clone();
-                orphans.push((m.id.clone(), m.addr.clone()));
+            for m in s.members.iter_mut() {
+                if m.parent == id {
+                    m.parent = gone.parent.clone();
+                    orphans.push((m.id.clone(), m.addr.clone()));
+                }
+                if m.asked.iter().any(|a| a == id) {
+                    m.asked.retain(|a| a != id);
+                    add(&mut m.asked, std::slice::from_ref(&gone.parent));
+                }
             }
             Some((gone.ready, gone.parent, orphans))
         });
         let Some(Some((ready, parent, orphans))) = left else {
             return Vec::new();
         };
-        self.drop_waiting(id, None);
+        let ids: Vec<String> = orphans.iter().map(|(id, _)| id.clone()).collect();
+        self.pass_on_news(id, &parent, &ids);
+        self.drop_waiting(id, |_| true);
+        drop(turn_end);
         for (_, addr) in &orphans {
             self.relabel(addr, &parent);
         }
         if ready {
             self.announce(&owner, id, &format!("{} {how}", short_name(id)));
         }
-        orphans.into_iter().map(|(id, _)| id).collect()
+        ids
     }
 
     /// Ends every agent of a main agent and forgets its channels.
     fn destroy_all(self: &Arc<Self>, owner: &str) -> Result<Vec<String>, HubError> {
-        let s = self.swarms.lock().unwrap().remove(owner).ok_or_else(gone)?;
+        let _no_spawn = self.spawning.lock().unwrap();
+        let s = self.swarms.lock().unwrap().remove(owner);
+        let known = s.is_some();
+        let s = s.unwrap_or_default();
+        let mut all: Vec<(String, String)> =
+            s.members.iter().map(|m| (m.id.clone(), m.addr.clone())).collect();
+        // Its plain subagents.
+        for sub in self.list_subs_in("", "") {
+            if main_of(&sub.id) == owner && !all.iter().any(|(id, _)| *id == sub.id) {
+                all.push((sub.id, sub.terminal));
+            }
+        }
+        if !known && all.is_empty() {
+            return Err(HubError::refused(format!(
+                "no main agent {owner:?} with agents or channels; huddle channel lists those with channels"
+            )));
+        }
         let inside = format!("{KIND_HERDR}:{}:", s.session);
-        for m in &s.members {
-            self.finalize_sub_turn_on_close(&m.id, "It was destroyed.");
-            self.withdraw_waiting(owner, &m.id);
-            self.drop_waiting(&m.id, None);
-            if m.ready && !m.addr.starts_with(&inside) {
-                if let Err(e) = self.kill_and_remove(&m.addr) {
-                    (self.log)(&format!("close {} failed: {e}", m.id));
+        for (id, addr) in &all {
+            self.finalize_sub_turn_on_close(id, "It was destroyed.");
+            self.withdraw_waiting(owner, id, None);
+            self.drop_waiting(id, |_| true);
+            if !addr.is_empty() && !addr.starts_with(&inside) {
+                if let Err(e) = self.kill_and_remove(addr) {
+                    (self.log)(&format!("close {id} failed: {e}"));
                 }
             }
-            self.terms.write().unwrap().remove(&m.addr);
+            self.terms.write().unwrap().remove(addr);
         }
         let ended = if s.session.is_empty() {
             Ok(())
         } else {
             self.backend.delete_herdr_session(&s.session)
         };
-        if let Err(e) = fs::remove_dir_all(self.swarms_dir.join(owner)) {
-            (self.log)(&format!("remove the channels of {owner} failed: {e}"));
+        if known {
+            if let Err(e) = fs::remove_dir_all(self.swarms_dir.join(owner)) {
+                (self.log)(&format!("remove the channels of {owner} failed: {e}"));
+            }
         }
         (self.log)(&format!("destroyed all agents of {owner}"));
         ended.map_err(|e| HubError::Internal(e.to_string()))?;
-        Ok(s.members.into_iter().map(|m| m.id).collect())
+        Ok(all.into_iter().map(|(id, _)| id).collect())
     }
 
     // --- Commands ---
@@ -1002,6 +1113,9 @@ impl Hub {
     /// agent, or the user (both None).
     fn seat(&self, caller: &Option<AgentRecord>, of: &str) -> Result<(String, Seat), HubError> {
         match caller {
+            Some(c) if !of.is_empty() && of != main_of(&c.id) => Err(HubError::refused(
+                "--of is for the user's own terminal; you can look only into channels of your own swarm",
+            )),
             Some(c) if c.tier == "main" => {
                 if self.see(&c.id, |_| ()).is_none() {
                     return Err(HubError::refused(
@@ -1043,10 +1157,14 @@ impl Hub {
         let ids = self.destroy_all(owner)?;
         let addr = self.current_addr_for_target(owner, "");
         if !addr.is_empty() {
-            let text = "[huddle] The user destroyed all agents in your channels, and the channels.";
+            let text = "[huddle] The user destroyed all your agents, and your channels.";
             self.enqueue(owner, &addr, text).map_err(HubError::Internal)?;
         }
-        Ok(format!("Destroyed {}: {}", count(ids.len(), "agent"), names(&ids)))
+        Ok(if ids.is_empty() {
+            format!("{owner} had no agents; its channels are gone.")
+        } else {
+            format!("Destroyed {}: {}", count(ids.len(), "agent"), names(&ids))
+        })
     }
 
     fn channel_list(&self, caller: Option<AgentRecord>, of: &str) -> Result<String, HubError> {
@@ -1099,16 +1217,23 @@ impl Hub {
         channel_name(&a.channel)?;
         let ch = a.channel.as_str();
         let goal = a.text.trim();
+        // Nothing changes until all of this is found to be right.
         if c.tier == "main" {
             self.require_introduction(&c, "not opened")?;
-            self.ensure_swarm(&c.id);
         } else if !goal.is_empty() {
             return Err(HubError::refused(
                 "only the main agent gives a channel a goal; without --goal this opens a channel to talk in",
             ));
         }
+        if self.see(main_of(&c.id), |s| s.channels.contains_key(ch)) == Some(true) {
+            return Err(HubError::refused(format!("there is a channel {ch} already")));
+        }
+        let found = self.find_all(&c, main_of(&c.id), &a.names)?;
+        if c.tier == "main" {
+            self.ensure_swarm(&c.id);
+        }
         let (owner, me) = self.seat(&caller, "")?;
-        let ids = self.names_to_ids(&c, &owner, &a.names)?;
+        let ids = self.bring_all_in(&owner, found);
         self.edit(&owner, |s| {
             if s.channels.contains_key(ch) {
                 return Err(HubError::refused(format!("there is a channel {ch} already")));
@@ -1132,31 +1257,42 @@ impl Hub {
         Ok(out)
     }
 
-    /// The agents called `names`. A main agent may name its plain subagents, too:
-    /// they are among the others from then on.
-    fn names_to_ids(
-        self: &Arc<Self>,
+    /// The agents called `names`. A main agent may name its plain subagents, too,
+    /// which come with their record.
+    fn find_all(
+        &self,
         caller: &AgentRecord,
         owner: &str,
         names: &[String],
-    ) -> Result<Vec<String>, HubError> {
-        let mut ids = Vec::new();
+    ) -> Result<Vec<(String, Option<AgentRecord>)>, HubError> {
+        let mut found: Vec<(String, Option<AgentRecord>)> = Vec::new();
         for n in names {
             let known = self.see(owner, |s| s.find(n)).unwrap_or_else(|| Err(gone()));
-            let id = match known {
-                Ok(id) => id,
+            let one = match known {
+                Ok(id) => (id, None),
                 Err(e) if caller.tier != "main" => return Err(e),
                 Err(_) => {
                     let sub = self.resolve_sub_of_caller(caller, n)?;
-                    self.bring_in(owner, &sub);
-                    sub.id
+                    (sub.id.clone(), Some(sub))
                 }
             };
-            if id != caller.id && !ids.contains(&id) {
-                ids.push(id);
+            if one.0 != caller.id && !found.iter().any(|f| f.0 == one.0) {
+                found.push(one);
             }
         }
-        Ok(ids)
+        Ok(found)
+    }
+
+    /// Plain subagents among `found` are with the others from now on.
+    fn bring_all_in(
+        self: &Arc<Self>,
+        owner: &str,
+        found: Vec<(String, Option<AgentRecord>)>,
+    ) -> Vec<String> {
+        for sub in found.iter().filter_map(|f| f.1.as_ref()) {
+            self.bring_in(owner, sub);
+        }
+        found.into_iter().map(|f| f.0).collect()
     }
 
     fn channel_invite(
@@ -1175,7 +1311,8 @@ impl Hub {
             }
             need_open(c, ch)
         })?;
-        let mut ids = self.names_to_ids(&c, owner, &a.names)?;
+        let found = self.find_all(&c, owner, &a.names)?;
+        let mut ids = self.bring_all_in(owner, found);
         let here = self.see(owner, |s| s.channels[ch].members.clone()).unwrap_or_default();
         ids.retain(|i| !here.contains(i));
         if ids.is_empty() {
@@ -1190,14 +1327,25 @@ impl Hub {
             self.called(owner, by),
             self.view(owner, ch, RECENT).unwrap_or_default()
         );
+        let sender = self.asks(owner, ch, by);
         let invitation = |m: &String| {
             let mut item = self.queue_for(m, &msg);
+            item.sender = sender.clone();
+            item.channel = ch.to_string();
             // Its work is not done while an invitation is unanswered.
             item.channels = vec![ch.to_string()];
             item
         };
         self.deliver_all(ids.iter().map(invitation).collect());
         format!("Invited {}.", names(&ids))
+    }
+
+    /// The sender of what `by` says to the members of channel `ch`. What the main
+    /// agent says there asks for an answer when it waits for that channel: the
+    /// report has them all. In others each would wake it on its own.
+    fn asks(&self, owner: &str, ch: &str, by: &str) -> String {
+        let work = self.see(owner, |s| s.channels.get(ch).is_some_and(Channel::is_work));
+        if by == owner && work == Some(true) { owner.to_string() } else { String::new() }
     }
 
     /// "gc (Codex)", or "boss, the main agent".
@@ -1242,8 +1390,10 @@ impl Hub {
                 later.push(m);
             }
         }
+        let sender = self.asks(owner, ch, &by);
         let said = |m: &String| {
             let mut item = self.queue_for(m, &msg);
+            item.sender = sender.clone();
             item.channel = ch.to_string();
             item.channels = vec![ch.to_string()];
             item
@@ -1261,13 +1411,20 @@ impl Hub {
         }
         if now.is_empty() && later.is_empty() && deaf.is_empty() {
             out.push_str(if by == owner { " Nobody is in it." } else { " Nobody else is in it." });
+        } else if by == owner && sender.is_empty() {
+            out.push_str(&format!(
+                " {ch} has no goal, so their final messages do not come to you; huddle channel {ch} shows what they say there."
+            ));
         }
         Ok(out)
     }
 
     fn told(&self, target: &str) -> TellResult {
+        let blocked = self.agent_named(target).is_some_and(|a| a.state == "blocked");
         let how = if self.is_idle(target) {
             "It is idle: this starts its turn"
+        } else if blocked {
+            "It is at a dialog: it gets this when its turn ends"
         } else {
             "It is working: it gets this when its turn ends"
         };
@@ -1283,9 +1440,10 @@ impl Hub {
     pub(crate) fn tell_in_swarm(
         self: &Arc<Self>,
         me: &AgentRecord,
-        to: &str,
-        text: &str,
+        args: &TellArgs,
     ) -> Result<TellResult, HubError> {
+        none_to_replace(args)?;
+        let (to, text) = (args.to.as_str(), &args.text);
         let owner = main_of(&me.id).to_string();
         let to_main = to == MAIN || to == owner;
         let parent = self.parent_now(&me.id, &me.parent);
@@ -1326,8 +1484,10 @@ impl Hub {
         self: &Arc<Self>,
         main: &AgentRecord,
         sub: &AgentRecord,
-        text: &str,
+        args: &TellArgs,
     ) -> Result<TellResult, HubError> {
+        none_to_replace(args)?;
+        let text = &args.text;
         let back = if self.swarm_of(&sub.id).is_some() {
             ""
         } else {
@@ -1362,14 +1522,12 @@ impl Hub {
         let members = self.edit(owner, |s| {
             let c = s.channel(ch)?;
             need_open(c, ch)?;
-            Ok(c.members.clone())
-        })?;
-        if goal.is_empty() {
-            self.hand_over(owner, ch, &format!("channel {ch} has no goal any more."));
-        }
-        self.edit(owner, |s| {
-            s.channel(ch)?.goal = goal.into();
-            Ok(())
+            c.goal = goal.into();
+            let members = c.members.clone();
+            if goal.is_empty() {
+                s.let_go(owner, ch);
+            }
+            Ok(members)
         })?;
         let by = if matches!(me, Seat::User) { "the user" } else { owner };
         let line = if goal.is_empty() {
@@ -1378,10 +1536,18 @@ impl Hub {
             format!("{by} set the goal: {goal}")
         };
         self.log_line(owner, ch, "", &line);
+        if goal.is_empty() {
+            // Nothing to do about it, so it wakes nobody.
+            self.announce(owner, owner, &format!("{by} took the goal of channel {ch} away; it is its agents' own now"));
+            return Ok(format!("{ch} has no goal any more, so you get no reports of it."));
+        }
         // Whoever muted the channel gets it as well.
         let msg = format!("[huddle] in channel {ch}, {line}");
         let change = |m: &String| {
             let mut item = self.queue_for(m, &msg);
+            item.sender = owner.to_string();
+            item.channel = ch.to_string();
+            item.despite_mute = true;
             item.channels = vec![ch.to_string()];
             item
         };
@@ -1457,6 +1623,7 @@ impl Hub {
             "join" => {
                 let new = self.edit(owner, |s| {
                     let c = s.channel(ch)?;
+                    need_open(c, ch)?;
                     let new = !c.members.contains(&me);
                     if new {
                         c.members.push(me.clone());
@@ -1464,7 +1631,7 @@ impl Hub {
                     Ok(new)
                 })?;
                 // What it does from here on in this turn may be for that channel.
-                self.turn_counts_also(&me, &[ch.to_string()]);
+                self.turn_counts_also(&me, &[ch.to_string()], &[]);
                 if new {
                     self.announce(owner, &me, &format!("{name} joined channel {ch}"));
                 }
@@ -1483,7 +1650,7 @@ impl Hub {
                     c.muted.retain(|m| *m != me);
                     Ok(())
                 })?;
-                self.drop_waiting(&me, Some(ch));
+                self.drop_waiting(&me, |i| i.channel == ch);
                 self.announce(owner, &me, &format!("{name} left channel {ch}"));
                 Ok(format!("You left {ch}."))
             }
@@ -1496,7 +1663,7 @@ impl Hub {
                     }
                     Ok(())
                 })?;
-                self.drop_waiting(&me, Some(ch));
+                self.drop_waiting(&me, |i| i.channel == ch && !i.despite_mute);
                 Ok(format!("{ch} is muted for you; huddle channel {ch} shows what is said there."))
             }
             "unmute" => {
@@ -1513,7 +1680,9 @@ impl Hub {
     }
 
     fn channel_archive(self: &Arc<Self>, owner: &str, me: Seat, ch: &str, archive: bool) -> Result<String, HubError> {
-        let members = self.edit(owner, |s| {
+        // What the main agent has not heard of it yet stays recorded, and is told
+        // by `report_quiet_channels`.
+        let (all, work) = self.edit(owner, |s| {
             let c = s.channel(ch)?;
             if let Seat::Agent(id) = &me {
                 if !c.goal.is_empty() {
@@ -1523,33 +1692,34 @@ impl Hub {
                 }
                 need_member(c, ch, id)?;
             }
-            Ok(c.members.clone())
+            let work = c.is_work();
+            c.archived = archive;
+            if archive && work {
+                s.let_go(owner, ch);
+            }
+            Ok((s.members.clone(), work))
         })?;
         let mut out = format!("{ch} is {}.", if archive { "archived" } else { "open again" });
         if archive {
-            // What it has not heard yet comes now; a turn that still runs is told
-            // when it ends.
-            self.hand_over(owner, ch, &format!("channel {ch} is archived."));
-            let busy: Vec<String> = self
-                .look(owner)
-                .into_iter()
-                .filter(|l| l.works && l.turn.iter().any(|c| c == ch))
-                .map(|l| l.id)
-                .collect();
-            for m in &members {
-                self.drop_waiting(m, Some(ch));
+            for m in &all {
+                self.drop_waiting(&m.id, |i| i.channel == ch);
             }
-            if !busy.is_empty() {
+            let at_work = |m: &&Member| m.channels.iter().any(|c| c == ch) && self.has_active_turn(&m.id);
+            let (yours, others): (Vec<&Member>, Vec<&Member>) = all
+                .iter()
+                .filter(at_work)
+                .partition(|m| m.parent == owner || m.asked.iter().any(|a| a == owner));
+            let ids = |of: Vec<&Member>| names(&of.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
+            if work && !yours.is_empty() {
                 out.push_str(&format!(
                     " Still working for it: {}; what they answer comes when their turn ends.",
-                    names(&busy)
+                    ids(yours)
                 ));
             }
+            if work && !others.is_empty() {
+                out.push_str(&format!(" Still working for whoever started them: {}.", ids(others)));
+            }
         }
-        self.edit(owner, |s| {
-            s.channel(ch)?.archived = archive;
-            Ok(())
-        })?;
         let (actor, by) = match &me {
             Seat::Agent(id) => (id.as_str(), short_name(id)),
             Seat::Main => (owner, owner),
@@ -1596,38 +1766,74 @@ impl Hub {
             .collect()
     }
 
-    /// Keeps turn `n` of `id` for the reports of the channels it counted for, if
-    /// the main agent is to hear of it: it started that agent, or asked for that
-    /// turn. False when no such channel is open.
-    pub(crate) fn hold_result(&self, id: &str, starter: &str, n: i64) -> bool {
+    /// The turn `tr` of `id` ended, and those in `waited` have seen how. Returns
+    /// whether the main agent hears of it later, with a channel, and who is told
+    /// now. All of it is decided at once: a channel may be archived meanwhile.
+    ///
+    /// Whoever asked for the turn hears of it. The main agent also hears of the
+    /// turns that agents it started itself did for a channel with a goal, once that
+    /// is quiet. A turn that failed is always told at once, and one that only other
+    /// agents' messages started is told to nobody. `starter` asked for the turn of
+    /// an agent that works alone.
+    pub(crate) fn turn_over(
+        &self,
+        id: &str,
+        starter: &str,
+        tr: &TurnRecord,
+        failed: bool,
+        waited: &[String],
+    ) -> (bool, Vec<String>) {
         let owner = main_of(id);
+        let here = self.agent_named(owner).is_some();
+        let due = Due { id: id.into(), n: tr.n, how: tr.how_it_ended(), ..Default::default() };
+        let seen = |who: &String| waited.contains(who);
         self.with_swarm(owner, |s| {
-            let Some(m) = s.member(id).filter(|m| m.parent == owner || starter == owner) else {
-                return false;
-            };
-            let open = s.open_work(&m.channels.clone());
-            for ch in &open {
-                let c = s.channels.get_mut(ch).unwrap();
-                c.quiet_since = None;
-                c.unreported.retain(|(u, _)| u != id);
-                c.unreported.push((id.to_string(), n));
+            let m = s.member(id)?.clone();
+            let mut now: Vec<String> = m.asked.iter().filter(|a| !seen(a)).cloned().collect();
+            let main = owner.to_string();
+            if seen(&main) {
+                // Nor an older one that this one took the place of.
+                for ch in &m.channels {
+                    if let Some(c) = s.channels.get_mut(ch) {
+                        c.unreported.retain(|d| d.id != id);
+                    }
+                }
+            } else if !failed && (m.parent == main || now.contains(&main)) {
+                let work = s.open_work(&m.channels);
+                if !work.is_empty() {
+                    for ch in &work {
+                        s.channels.get_mut(ch).unwrap().hold(&due);
+                    }
+                    now.retain(|a| *a != main);
+                    return Some((true, now));
+                }
             }
-            !open.is_empty()
-        }) == Some(true)
+            if failed && m.asked.is_empty() && !seen(&m.parent) {
+                now.push(m.parent.clone());
+            }
+            if !here && now.contains(&main) {
+                s.channels.get_mut(GENERAL)?.hold(&due);
+                now.retain(|a| *a != main);
+                return Some((true, now));
+            }
+            Some((false, now))
+        })
+        .flatten()
+        .unwrap_or_else(|| {
+            let who = if starter.is_empty() { owner } else { starter }.to_string();
+            (false, if seen(&who) { Vec::new() } else { vec![who] })
+        })
     }
 
-    /// `who` has seen how the last turn of `id` ended: if that is its main agent, no
-    /// channel reports that turn, nor an older one it took the place of.
-    pub(crate) fn seen_by(&self, id: &str, who: &str) {
+    /// `who` has seen how turn `n` of `id` ended, or wants to hear no more of `id`:
+    /// if that is its main agent, no channel reports it.
+    pub(crate) fn seen_by(&self, id: &str, n: Option<i64>, who: &str) {
         if who != main_of(id) {
             return;
         }
         self.with_swarm(who, |s| {
-            let of = s.member(id).map(|m| m.channels.clone()).unwrap_or_default();
-            for ch in of {
-                if let Some(c) = s.channels.get_mut(&ch) {
-                    c.unreported.retain(|(u, _)| u != id);
-                }
+            for c in s.channels.values_mut() {
+                c.unreported.retain(|d| d.id != id || n.is_some_and(|n| d.n != n));
             }
         });
     }
@@ -1741,7 +1947,7 @@ impl Hub {
             let text = format!("[huddle] subagent {} ended: its CLI exited.", short_name(&m.id));
             if !told
                 && !addr.is_empty()
-                && self.enqueue_sub_notice(&parent, &addr, &m.id, &text).is_err()
+                && self.enqueue_sub_notice(&parent, &addr, &m.id, NEWS, &text).is_err()
             {
                 (self.log)(&format!("queue the end of {} failed", m.id));
             }
@@ -1767,110 +1973,168 @@ impl Hub {
         }
     }
 
-    fn report_quiet_channels(self: &Arc<Self>, owner: &str) {
-        let looks = self.look(owner);
-        // An agent went on by itself: the main agent hears how that ends, too. Right
-        // after a turn, "working" may only be herdr's status coming late.
-        for l in looks.iter().filter(|l| l.works && !self.has_active_turn(&l.id)) {
-            let rested = |t: &crate::subagents::TurnRecord| {
-                t.ended.is_some_and(|e| now_unix_f64() - e > QUIET.as_secs_f64())
+    /// Agents may go on by themselves after a turn, as Claude Code does when a
+    /// background command ends. When one has said something new, the main agent
+    /// hears of that as well; until then it counts as working.
+    fn heed_restless(&self, owner: &str, looks: &mut [Look]) {
+        for l in looks {
+            if self.has_active_turn(&l.id) {
+                self.see_restless(owner, &l.id, None);
+                continue;
+            }
+            if l.works {
+                // Right after a turn, "working" may only be herdr's status coming late.
+                let ended = self.load_turn(&l.id).and_then(|t| t.ended);
+                if ended.is_some_and(|e| now_unix_f64() - e > QUIET.as_secs_f64()) {
+                    self.see_restless(owner, &l.id, Some(Instant::now()));
+                }
+                continue;
+            }
+            let Some(last) = self.see(owner, |s| s.restless.get(&l.id).copied()).flatten() else {
+                continue;
             };
-            if let Some(t) = self.load_turn(&l.id).filter(rested) {
-                self.hold_result(&l.id, "", t.n);
+            if l.blocked {
+                continue;
+            }
+            let Some(tr) = self.load_turn(&l.id) else { continue };
+            let said = |t: &TurnRecord| t.result.as_deref().and_then(|p| fs::read_to_string(p).ok());
+            let before = said(&tr);
+            if self.final_message(&l.id, tr.n) != before.filter(|t| !t.is_empty()) {
+                let tr = self.load_turn(&l.id).unwrap_or(tr);
+                let due = Due { id: l.id.clone(), n: tr.n, how: tr.how_it_ended(), ..Default::default() };
+                self.with_swarm(owner, |s| {
+                    let Some(m) = s.member(&l.id).cloned() else { return };
+                    if m.parent == owner || m.asked.iter().any(|a| a == owner) {
+                        for ch in s.open_work(&m.channels) {
+                            s.channels.get_mut(&ch).unwrap().hold(&due);
+                        }
+                    }
+                });
+                self.see_restless(owner, &l.id, None);
+            } else if last.elapsed() > LAST_WORD {
+                self.see_restless(owner, &l.id, None);
+            } else {
+                l.works = true;
             }
         }
+    }
+
+    fn see_restless(&self, owner: &str, id: &str, at: Option<Instant>) {
+        if let Some(s) = self.swarms.lock().unwrap().get_mut(owner) {
+            match at {
+                Some(at) => s.restless.insert(id.to_string(), at),
+                None => s.restless.remove(id),
+            };
+        }
+    }
+
+    /// Tells the main agent of every channel with a goal that is quiet, and what it
+    /// has not heard yet of one it no longer waits for. All of it is one message,
+    /// so it starts one turn. What was told is forgotten only once that message is
+    /// saved.
+    fn report_quiet_channels(self: &Arc<Self>, owner: &str) {
+        let mut looks = self.look(owner);
+        self.heed_restless(owner, &mut looks);
         let Some(owner_addr) = self.agent_named(owner).map(|a| a.terminal) else {
             return;
         };
-        let work: Vec<String> = self
-            .see(owner, |s| s.channels.iter().filter(|(_, c)| c.is_work()).map(|(n, _)| n.clone()).collect())
-            .unwrap_or_default();
-        for ch in &work {
-            let for_it = |l: &&Look| l.turn.contains(ch) || l.waiting.contains(ch);
-            let busy = looks.iter().any(|l| !l.blocked && ((l.works && l.turn.contains(ch)) || l.waiting.contains(ch)));
-            let blocked: Vec<String> =
-                looks.iter().filter(|l| l.blocked).filter(for_it).map(|l| l.id.clone()).collect();
-            let due = {
-                let mut swarms = self.swarms.lock().unwrap();
-                let Some(s) = swarms.get_mut(owner) else { return };
-                let Some(c) = s.channels.get_mut(ch).filter(|c| c.is_work()) else { continue };
+        let due: Vec<(String, Channel, Vec<String>)> = {
+            let mut swarms = self.swarms.lock().unwrap();
+            let Some(s) = swarms.get_mut(owner) else { return };
+            let ready = s.channels.iter_mut().filter_map(|(ch, c)| {
+                let for_it = |l: &&Look| l.turn.contains(ch) || l.waiting.contains(ch);
+                let blocked: Vec<String> =
+                    looks.iter().filter(|l| l.blocked).filter(for_it).map(|l| l.id.clone()).collect();
+                if !c.is_work() {
+                    // A turn told with another channel needs no more words here.
+                    c.unreported.retain(|d| d.with.is_empty());
+                    return (!c.unreported.is_empty()).then(|| (ch.clone(), c.clone(), Vec::new()));
+                }
+                let busy = looks
+                    .iter()
+                    .any(|l| !l.blocked && ((l.works && l.turn.contains(ch)) || l.waiting.contains(ch)));
                 let news = !c.unreported.is_empty() || blocked.iter().any(|b| !c.blocked_told.contains(b));
                 // A dialog that was answered counts as new when another one comes.
                 c.blocked_told.retain(|b| blocked.contains(b));
                 if busy || !news {
                     c.quiet_since = None;
-                    continue;
+                    return None;
                 }
                 if c.quiet_since.get_or_insert_with(Instant::now).elapsed() < QUIET {
-                    continue;
+                    return None;
                 }
                 c.quiet_since = None;
-                c.blocked_told = blocked.clone();
-                let due = std::mem::take(&mut c.unreported);
-                let goal = c.goal.clone();
-                // A turn that counted for several channels is told once.
-                for other in s.channels.values_mut() {
-                    other.unreported.retain(|u| !due.contains(u));
-                }
-                self.save_swarm(owner, s);
-                (due, goal)
+                Some((ch.clone(), c.clone(), blocked))
+            });
+            ready.collect()
+        };
+        if due.is_empty() {
+            return;
+        }
+
+        let mut told: Vec<(Due, &str)> = Vec::new();
+        let mut parts = Vec::new();
+        for (ch, c, blocked) in &due {
+            let mut part = if c.is_work() {
+                format!(
+                    "[huddle] channel {ch} is quiet: nobody works for it and no message waits. Its goal: {}",
+                    collapse_excerpt(&c.goal, 160)
+                )
+            } else if ch == GENERAL {
+                "[huddle] While you were away, your agents finished this.".to_string()
+            } else {
+                let what = if c.archived { "is archived" } else { "has no goal any more" };
+                format!("[huddle] channel {ch} {what}. What you had not heard of it:")
             };
-            let mut note = format!(
-                "channel {ch} is quiet: nobody works for it and no message waits. Its goal: {}",
-                collapse_excerpt(&due.1, 160)
-            );
             if !blocked.is_empty() {
-                note.push_str(&format!(
+                part.push_str(&format!(
                     "\nAt a dialog: {0}. huddle peek NAME shows it, huddle answer NAME <keys> answers it.",
-                    names(&blocked)
+                    names(blocked)
                 ));
             }
-            (self.log)(&format!(
-                "channel {owner}/{ch} is quiet: reported={} blocked={}",
-                due.0.iter().map(|(id, n)| format!("{}:{n}", short_name(id))).collect::<Vec<_>>().join(", "),
-                names(&blocked)
-            ));
-            self.report(owner, &owner_addr, ch, &note, &due.0);
-        }
-    }
-
-    /// Tells the main agent what it has not heard of channel `ch` yet, quiet or not.
-    fn hand_over(self: &Arc<Self>, owner: &str, ch: &str, why: &str) {
-        let due = self
-            .with_swarm(owner, |s| {
-                let due = std::mem::take(&mut s.channels.get_mut(ch)?.unreported);
-                for other in s.channels.values_mut() {
-                    other.unreported.retain(|u| !due.contains(u));
+            for d in &c.unreported {
+                part.push_str(&format!("\n\n{}, turn {}: ", self.who(&d.id), d.n));
+                let now = told.iter().find(|(t, _)| t.id == d.id && t.n == d.n).map(|(_, with)| *with);
+                if let Some(with) = now.or(Some(d.with.as_str()).filter(|w| !w.is_empty())) {
+                    part.push_str(&format!("told with channel {with}."));
+                    continue;
                 }
-                Some(due)
-            })
-            .flatten()
-            .unwrap_or_default();
-        let addr = self.current_addr_for_target(owner, "");
-        if !due.is_empty() && !addr.is_empty() {
-            self.report(owner, &addr, ch, why, &due);
-        }
-    }
-
-    fn report(self: &Arc<Self>, owner: &str, addr: &str, ch: &str, note: &str, turns: &[(String, i64)]) {
-        let mut msg = format!("[huddle] {note}");
-        for (id, n) in turns {
-            let out = self.outcome_of(id, *n);
-            msg.push_str(&format!("\n\n{}, turn {n}: {}", self.who(id), out.status));
-            if let Some(took) = out.took {
-                msg.push_str(&format!(" after {took}"));
+                part.push_str(&d.how);
+                if let Some(t) = self.final_message(&d.id, d.n) {
+                    part.push_str(&format!(" Its final message:\n\n{t}"));
+                }
+                told.push((d.clone(), ch));
             }
-            msg.push('.');
-            if let Some(note) = out.note {
-                msg.push_str(&format!(" {note}"));
-            }
-            if let Some(t) = out.text {
-                msg.push_str(&format!(" Its final message:\n\n{t}"));
-            }
+            (self.log)(&format!(
+                "channel {owner}/{ch} is {}: reported={} blocked={}",
+                if c.is_work() { "quiet" } else { "let go" },
+                c.unreported.iter().map(|d| format!("{}:{}", short_name(&d.id), d.n)).collect::<Vec<_>>().join(", "),
+                names(blocked)
+            ));
+            parts.push(part);
         }
-        if let Err(e) = self.enqueue_sub_notice(owner, addr, &format!("channel:{ch}"), &msg) {
-            (self.log)(&format!("queue the report of channel {owner}/{ch} failed: {e}"));
+        let of = due.iter().map(|(ch, ..)| ch.as_str()).collect::<Vec<_>>().join("+");
+        let only_dialogs = due.iter().all(|(_, c, _)| c.unreported.is_empty());
+        let kind = if only_dialogs { NEWS_DIALOG } else { NEWS };
+        let msg = parts.join("\n\n");
+        if let Err(e) = self.enqueue_sub_notice(owner, &owner_addr, &format!("channel:{of}"), kind, &msg) {
+            (self.log)(&format!("queue the report of {owner} on {of} failed: {e}"));
+            return;
         }
+        self.with_swarm(owner, |s| {
+            for (ch, was, blocked) in &due {
+                if let Some(c) = s.channels.get_mut(ch) {
+                    c.unreported.retain(|d| !was.unreported.contains(d));
+                    c.blocked_told = blocked.clone();
+                }
+            }
+            // The others that such a turn counted for are not quiet yet.
+            for d in s.channels.values_mut().flat_map(|c| c.unreported.iter_mut()) {
+                if let Some((_, with)) = told.iter().find(|(t, _)| t.id == d.id && t.n == d.n) {
+                    d.with = with.to_string();
+                }
+            }
+        });
     }
 }
 
@@ -1887,7 +2151,8 @@ fn in_channel(c: &Channel, name: &str, m: &Member) -> bool {
     c.members.contains(&m.id) || (!m.ready && m.into == name)
 }
 
-/// The folder and herdr session of every swarm recorded in `dir`.
+/// The folder of every swarm recorded in `dir`, and its herdr session, which is
+/// empty while no agent needs one.
 pub(crate) fn saved_sessions(dir: &Path) -> Vec<(PathBuf, String)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();

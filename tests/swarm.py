@@ -138,6 +138,10 @@ def report(ch, after, part="", limit=60):
     return wait(f"report of {ch} {part!r}", lambda: next((p for p in notes("main")[after:] if text in p and part in p), None), limit)
 
 
+def unheard(ch):
+    return next(c for c in saved()["channels"] if c["name"] == ch)["unreported"]
+
+
 def step(name):
     print(f"- {name}", flush=True)
 
@@ -172,6 +176,11 @@ def grow():
     out = huddle("boss", "spawn", "claude", "-n", "idx", "-d", "indexes", text="!answer read it all")
     assert "read it all" in out, out
     assert "huddle channel new NAME" in huddle("boss", "channel", ok=False)
+
+    step("what is refused leaves nothing behind")
+    assert "no channel" in huddle("boss", "spawn", "claude", "-n", "x", "--in", "nosuch", "hi", ok=False)
+    assert "no subagent" in huddle("boss", "channel", "new", "wal", "idx", "nobody", ok=False)
+    assert not (T / "cfg/swarms").exists() or not list((T / "cfg/swarms").iterdir())
 
     step("it starts a helper: they are together from then on, and it keeps its own pane")
     out = huddle("boss", "send", "idx", text="!sh huddle spawn claude -n gc -d 'garbage collection' '!sleep 5'\n!answer waiting for gc")
@@ -258,7 +267,9 @@ def channels():
     got("one", "invites you to channel chat")
     huddle("one", "channel", "join", "chat")
     huddle("two", "channel", "leave", "chat")
+    huddle("two", "channel", "invite", "chat", "two", ok=False)
     huddle("one", "channel", "archive", "chat")
+    assert "chat is archived" in huddle("two", "channel", "join", "chat", ok=False)
     assert "chat is archived" in huddle("one", "say", "chat", "x", ok=False) and "chat  [1 agent, archived]" in huddle("boss", "channel")
     huddle("one", "channel", "unarchive", "chat")
 
@@ -269,7 +280,14 @@ def channels():
     assert "Pin 1 (one): Use -n 5 retries" in view("api")
     huddle("one", "channel", "pin", "api", "--replace=1", "-", text="from stdin")
     assert "Pin 1 (one): from stdin" in view("api")
+    assert "goes before the text" in huddle("boss", "channel", "pin", "api", "Never", "pass", "--remove", "1", ok=False)
+    assert "takes no text" in huddle("boss", "channel", "pin", "api", "--remove", "1", "x", ok=False)
+    assert "Pin 1 (one): from stdin" in huddle(None, "channel", "--of", "boss", "-n", "5", "api")
     huddle("boss", "channel", "pin", "api", "--remove", "1")
+    huddle("boss", "tell", "one", "-", text="dash means stdin")
+    got("one", "dash means stdin")
+    assert "all arrive" in huddle("boss", "tell", "--replace", "one", "x", ok=False)
+    assert "only into channels of your own" in huddle("boss", "channel", "--of", "other", "api", ok=False)
     assert "unknown flag" in huddle("boss", "channel", "new", "y", "--pin", "z", ok=False)
     assert "cannot be a channel's name" in huddle("boss", "channel", "new", "archive", ok=False)
 
@@ -303,6 +321,36 @@ def quiet():
     assert "two for api" not in r and "one (Claude Code)" in r and "three (Claude Code)" in r, r
 
 
+def busy():
+    work("api", "ship v3", "one", "two")
+    work("docs", "write it up", "three")
+    step("the main agent is busy: nothing it is told meanwhile takes the place of the rest")
+    rest("one", "two", "three")
+    before = len(notes("main"))
+    huddle("boss", "send", "one", text="!sleep 1\n!answer first word")
+    huddle(None, "tell", "boss", "!sleep 40\n!answer free again")
+    got("main", "free again")
+    wait("one is told", lambda: not unheard("api") and turn("one")["status"] == "done", 30)
+    huddle("boss", "send", "two", text="!answer second word")
+    wait("two is told", lambda: turn("two")["n"] == 2 and turn("two")["status"] == "done" and not unheard("api"), 30)
+    huddle("three", "spawn", "claude", "-n", "sub", "-C", str(T / "work"), text="!sleep 1")
+    huddle("boss", "channel", "archive", "docs")
+    r = wait("both", lambda: next((p for p in notes("main")[before:] if "first word" in p), None))
+    assert "second word" in r, r
+
+    step("one that answered and then ended: both are told")
+    huddle("boss", "channel", "archive", "api")
+    rest("one")
+    huddle(None, "tell", "boss", "!sleep 14\n!answer free once more")
+    got("main", "free once more")
+    huddle("boss", "send", "one", text="!answer all I know")
+    wait("one is done", lambda: turn("one")["n"] == 3 and turn("one")["status"] == "done")
+    session, pane_id = pane("one")
+    sh("herdr", "--session", session, "pane", "close", pane_id)
+    r = got("main", "all I know")
+    assert "subagent one ended" in r, r
+
+
 def reads():
     work("api", "ship v3", "one", "two")
     work("docs", "write it up", "three")
@@ -323,6 +371,8 @@ def reads():
     time.sleep(7)
     told = [p for p in notes("main")[before:] if "one (Claude Code)" in p and "both" in p]
     assert len(told) == 1, told
+    assert "channel api is quiet" in told[0] and "one (Claude Code), turn" in told[0], told[0]
+    assert re.search(r"told with channel (api|docs)\.", "\n".join(notes("main")[before:])), notes("main")[before:]
 
     step("a private message counts for the work both share, one between strangers for none")
     rest("one", "two", "three")
@@ -358,6 +408,21 @@ def waits():
     assert "not yet" not in r and "turn " in r, r
     assert any("aid done" in p for p in notes("two"))
 
+    step("one who waits does not hide the answer from another who asked")
+    rest("one", "two", "aid")
+    before = len(notes("main"))
+    huddle("boss", "tell", "aid", "!sleep 5\n!answer for the boss")
+    got("aid", "for the boss")
+    assert "for the boss" in huddle("two", "wait", "aid")
+    report("api", before, "for the boss")
+    rest("aid")
+    before = len(notes("main"))
+    huddle("two", "send", "aid", text="!sleep 5\n!answer for two")
+    got("aid", "for two")
+    assert "for two" in huddle("boss", "wait", "aid")
+    got("two", "subagent aid (claude) turn 3: done")
+    assert "for two" not in "\n".join(notes("main")[before:])
+
 
 def finish():
     work("api", "ship v3", "one", "two")
@@ -372,6 +437,29 @@ def finish():
     assert not [p for p in notes("main")[before:] if "channel api is quiet" in p]
     assert "one" in huddle("boss", "send", "one", text="!answer still know it")
 
+    step("the same when other agents' or channel messages started the turn, and when the goal goes")
+    huddle("boss", "channel", "unarchive", "api")
+    rest("one", "two")
+    huddle("boss", "say", "api", "!sleep 7\n!answer said in time")
+    got("one", "said in time")
+    huddle("boss", "channel", "archive", "api")
+    late = got("main", "said in time")
+    assert "subagent one (claude)" in late or "subagent two (claude)" in late, late
+    rest("one", "two")
+    huddle("boss", "channel", "unarchive", "api")
+    huddle("one", "tell", "two", "!sleep 7\n!answer a word from a peer")
+    got("two", "a word from a peer")
+    assert "Once channel api is quiet" in next(p for p in notes("two") if "a word from a peer" in p)
+    asked = len(notes("one"))
+    assert "no reports of it" in huddle("boss", "channel", "goal", "api", "--set", "")
+    got("main", "a word from a peer")
+    time.sleep(3)
+    assert len(notes("one")) == asked, notes("one")[asked:]
+    assert "do not come to you" in huddle("boss", "say", "api", "just so you know")
+    got("one", "Nobody receives the final message of this turn.")
+    huddle("boss", "tell", "one", "!answer to you alone")
+    got("main", "to you alone")
+
     step("archived before it was told: it is told then")
     work("next", "ship v4")
     huddle("boss", "channel", "invite", "next", "two")
@@ -380,7 +468,7 @@ def finish():
     rest("one", "two")
     huddle("boss", "send", "two", text="!answer hurry")
     wait("hurried", lambda: turn("two").get("status") == "done" and "hurry" in Path(turn("two")["result"]).read_text())
-    wait("held", lambda: next(c for c in saved()["channels"] if c["name"] == "next")["unreported"])
+    wait("held", lambda: unheard("next"))
     huddle("boss", "channel", "archive", "next")
     late = got("main", "hurry", 10)
     assert "channel next is archived." in late, late
@@ -397,6 +485,11 @@ def reach():
     assert "cannot wait" in huddle("one", "ask", "two", "x", ok=False)
     huddle("boss", "tell", "sub", "!answer sub heard you")
     got("main", "sub heard you")
+    rest("one", "two", "sub")
+    before = len(notes("main"))
+    huddle("boss", "say", "api", "!answer all heard you")
+    r = report("api", before, "all heard you")
+    assert "sub (Claude Code), turn" in r, r
 
     step("a dialog goes to whoever started the agent, and is in the report")
     work("last", "ship v5")
@@ -406,10 +499,16 @@ def reach():
     huddle("boss", "answer", "asks", "1")
     report("last", 0, "went on")
 
-    step("whoever takes over hears of the agents of one that ended")
+    step("whoever takes over hears of the agents of one that ended, also what that one had not heard yet")
     rest("one", "sub")
+    huddle("boss", "send", "one", text="!sleep 60")
+    huddle("one", "spawn", "claude", "-n", "late", "-d", "runs late", text="!answer nearly missed")
+    wait("late is done", lambda: turn("late").get("status") == "done")
+    assert not [p for p in notes("one") if "nearly missed" in p]
     huddle("one", "send", "sub", text="!sleep 9\n!answer swept")
-    assert "started by it: sub" in huddle("boss", "destroy", "one")
+    out = huddle("boss", "destroy", "one")
+    assert "started by it: " in out and "sub" in out and "late" in out, out
+    got("main", "nearly missed")
     assert "sub (Claude Code)" in got("main", "swept")
     assert "huddle channel archive" in huddle("boss", "close", "two", ok=False)
 
@@ -430,18 +529,24 @@ def life():
     huddle("one", "say", "api", "after the restart")
     got("two", "after the restart")
 
-    step("the main agent goes and comes back to its name")
+    step("the main agent goes and comes back to its name: nothing that ended meanwhile is lost")
+    huddle("boss", "channel", "new", "talk")
+    huddle("boss", "spawn", "claude", "-n", "three", "--in", "talk", text="!sleep 9\n!answer of no channel's work")
     huddle("boss", "send", "two", text="!sleep 9\n!answer slow")
     sh("herdr", "--session", "t", "pane", "close", pane("boss")[1])
     wait("boss gone", lambda: "gets these back" in huddle(None, "channel"))
-    rest("two")
+    huddle("two", "tell", "one", "!answer while you were out")
+    rest("one", "two", "three")
+    huddle(None, "channel", "archive", "api")
     sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
     p = json.loads(sh("herdr", "--session", "t", "pane", "list"))["result"]["panes"][-1]["pane_id"]
     sh("herdr", "--session", "t", "agent", "start", "boss2", "--kind", "claude", "--pane", p, "--timeout", "30000")
     sh("huddle", "agents")
     before = len(notes("main"))
     sh("huddle", "me", "--name", "boss", "--doing", "testing", env={**ENV, "HERDR_PANE_ID": p, "HUDDLE_HERDR_SESSION": "t"})
-    report("api", before, "slow")
+    r = got("main", "while you were out")
+    assert "channel api is archived" in r and "slow" in r, r
+    assert "While you were away" in got("main", "of no channel's work")
 
 
 def apart():
@@ -471,9 +576,15 @@ def apart():
     assert "after the restart" in got("new", "Your task, from boss")
 
     step("only the user ends all agents at once; uninstalling does as well")
+    huddle("boss", "spawn", "claude", "-n", "plain", text="!answer beside you")
     assert "only the user" in huddle("boss", "destroy", "--all", "boss", ok=False)
-    assert "Destroyed 1 agent: new" in huddle(None, "destroy", "--all", "boss")
-    got("main", "The user destroyed all agents")
+    assert "only the user" in huddle("new", "destroy", "--all", "one", ok=False)
+    assert "only the user" in sh("huddle", "destroy", "--all", "boss", env=other, ok=False)
+    assert "Destroyed 2 agents: new, plain" in huddle(None, "destroy", "--all", "boss")
+    got("main", "The user destroyed all your agents")
+    assert "other things" in huddle(None, "channel", "api")
+    assert "one had no agents; its channels are gone" in huddle(None, "destroy", "--all", "one")
+    assert "with agents or channels" in huddle(None, "destroy", "--all", "one", ok=False)
     huddle("boss", "channel", "new", "api", "--goal", "again")
     huddle("boss", "spawn", "claude", "-n", "new", "--in", "api", text="!answer here")
     assert "huddle-boss" in sh("herdr", "session", "list")
@@ -500,10 +611,21 @@ def edges():
     sh("herdr", "--session", session, "pane", "send-keys", pane_id, "ctrl+g")
     assert "went on by myself" in report("api", before)
 
+    step("a status that only flickers brings nothing twice")
+    rest("one")
+    before = len(notes("main"))
+    time.sleep(3)
+    env = {**ENV, "HERDR_SOCKET_PATH": "", "HERDR_SESSION": session}
+    for state in ("working", "idle"):
+        sh("herdr", "--session", session, "pane", "report-agent", pane_id, "--source", "fake", "--agent", "claude", "--state", state)
+        time.sleep(4)
+    time.sleep(16)
+    assert len(notes("main")) == before, notes("main")[before:]
+
     step("what an agent said last is not lost when it ends")
     before = len(notes("main"))
     huddle("boss", "send", "one", text="!answer famous last words")
-    wait("held", lambda: next(c for c in saved()["channels"] if c["name"] == "api")["unreported"])
+    wait("held", lambda: unheard("api"))
     sh("herdr", "--session", session, "pane", "close", pane_id)
     report("api", before, "famous last words")
 
@@ -543,6 +665,14 @@ def crash():
     report("api", 0, "on we go")
 
 
+def empty():
+    step("channels without agents: uninstalling has no herdr session to end")
+    huddle("boss", "channel", "new", "api", "--goal", "ship v3")
+    out = sh("huddle", "uninstall", "--yes")
+    assert "remove the channels of your main agents" in out and "herdr sessions" not in out, out
+    assert not (T / "cfg/swarms/boss").exists()
+
+
 def many():
     huddle("boss", "channel", "new", "api", "--goal", "fill it")
     huddle("boss", "spawn", "claude", "-n", "one", "--in", "api", text="!sleep 1")
@@ -566,7 +696,7 @@ def many():
         print(f"  huddle {' '.join(cmd)}: {time.time() - t:.2f}s")
 
 
-PARTS = {f.__name__: f for f in (grow, channels, quiet, reads, waits, finish, reach, life, apart, edges, crash, many)}
+PARTS = {f.__name__: f for f in (grow, channels, quiet, busy, reads, waits, finish, reach, life, apart, edges, crash, empty, many)}
 
 
 def run_part(name):

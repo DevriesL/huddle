@@ -220,7 +220,7 @@ commands:
   rename <agent> <new-name>                       rename a main agent (from your own terminal)
   peers [words...] [--json]                       list main agents and their charters
   find <words...> [--json]                        find main agents matching words
-  tell [--replace] <to> [text...]                 send a one-way message to a main agent
+  tell [--replace] <to> [text...]                 send a one-way message to an agent
   ask <to> [text...] [--no-wait] [--timeout S] [--replace]
                                                   ask a main agent and wait for its reply
   reply <qid> [text...]                           answer a question addressed to you
@@ -234,7 +234,7 @@ commands:
   steer NAME [text...]                            add a note to a subagent mid-turn
   stop NAME                                       interrupt a subagent's running turn
   destroy NAME                                    end a subagent for good, with all it knows
-  destroy --all MAIN-AGENT                        end all agents of a main agent, and its channels (you, from a terminal)
+  destroy --all MAIN-AGENT                        end all subagents of a main agent, and its channels (you, from a terminal)
   ls [--json]                                     list your live subagents
   peek NAME [-n LINES]                            show a subagent's screen
   answer NAME [keys...] [--text T]                answer a subagent's blocking dialog
@@ -735,7 +735,7 @@ fn run_spawn(args: &[String]) -> Result<(), CliErr> {
         } else if arg == "-h" || arg == "--help" {
             println!("usage: huddle spawn <profile> -n NAME [-d DESC] [-C DIR] [--in CHANNEL] [--no-wait] [--timeout S] [prompt...|stdin]");
             return Ok(());
-        } else if arg.starts_with('-') && pos.len() <= 1 {
+        } else if arg.starts_with('-') && arg != "-" && pos.len() <= 1 {
             return Err(unknown_flag("spawn", arg));
         } else {
             pos.push(args[i].clone());
@@ -800,7 +800,7 @@ fn run_send(args: &[String]) -> Result<(), CliErr> {
         } else if arg == "-h" || arg == "--help" {
             println!("usage: huddle send NAME [--no-wait] [--timeout S] [prompt...|stdin]");
             return Ok(());
-        } else if arg.starts_with('-') && pos.len() <= 1 {
+        } else if arg.starts_with('-') && arg != "-" && pos.len() <= 1 {
             return Err(unknown_flag("send", arg));
         } else {
             pos.push(args[i].clone());
@@ -1301,8 +1301,9 @@ fn swarm_call(req: SwarmArgs) -> Result<(), CliErr> {
 }
 
 /// Splits the arguments of `cmd` into words and the values of `flags`; a flag
-/// ending in "!" takes no value. After `names` words comes a text: in it only
-/// `--name` flags of this command count, and whatever else looks like one is text.
+/// ending in "!" takes no value. After `names` words comes a text: whatever looks
+/// like a flag there is text, except that `--name` flags of this command are
+/// refused. They belong before the text, and guessing could remove something.
 fn split_flags(
     cmd: &str,
     args: &[String],
@@ -1318,8 +1319,13 @@ fn split_flags(
             words.extend(args[i + 1..].iter().cloned());
             break;
         }
-        let known = arg.starts_with("--") && flags.contains(&arg.split('=').next().unwrap_or(arg));
-        let text = words.len() > names && !known;
+        let text = words.len() > names;
+        let flag = arg.split('=').next().unwrap_or(arg);
+        if text && flag.starts_with("--") && flags.contains(&flag) {
+            return Err(exit_usage(format!(
+                "huddle {cmd}: {flag} goes before the text; if it is part of the text, quote the text as one argument or put -- before it"
+            )));
+        }
         // A flag has no spaces before its value; a quoted text may begin with a dash.
         let spaced = arg.split('=').next().is_some_and(|f| f.contains(char::is_whitespace));
         if text || spaced || arg == "-" || !arg.starts_with('-') {
@@ -1353,21 +1359,32 @@ usage: huddle channel                         list the channels
        huddle channel pin CHANNEL [--replace N | --remove N] [text...]
        huddle channel invite CHANNEL NAME...
        huddle channel join|leave|mute|unmute|archive|unarchive CHANNEL
-A goal or a pin of - is read from stdin. From your own terminal, --of MAIN-AGENT
-says whose channels are meant.";
+A text of - is read from stdin. From your own terminal, --of MAIN-AGENT says
+whose channels are meant.";
 
 fn run_channel(args: &[String]) -> Result<(), CliErr> {
     if args.first().is_some_and(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
         println!("{CHANNEL_USAGE}");
         return Ok(());
     }
-    // Anything that is no command is a channel to look at.
-    let (action, rest) = match args.first().map(String::as_str) {
-        None | Some("ls") => ("list", args.get(1..).unwrap_or_default()),
-        Some("log" | "view" | "show") => ("view", &args[1..]),
-        Some(a) if a.starts_with('-') => ("list", args),
-        Some(a) if swarm::VERBS.contains(&a) => (a, &args[1..]),
-        Some(_) => ("view", args),
+    // The first word, after any flags with their values, is a command or a channel
+    // to look at.
+    let mut at = 0;
+    while args.get(at).is_some_and(|a| a.starts_with('-')) {
+        at += if args[at].contains('=') { 1 } else { 2 };
+    }
+    let mut rest = args.to_vec();
+    let action = match args.get(at).map(String::as_str) {
+        None => "list",
+        Some(a) if swarm::VERBS.contains(&a) => {
+            rest.remove(at);
+            match a {
+                "ls" => "list",
+                "log" | "view" | "show" => "view",
+                _ => a,
+            }
+        }
+        Some(_) => "view",
     };
     let (flags, names): (&[&str], usize) = match action {
         "view" => (&["-n", "--of"], 9),
@@ -1376,7 +1393,7 @@ fn run_channel(args: &[String]) -> Result<(), CliErr> {
         "pin" => (&["--replace", "--remove", "--of"], 1),
         _ => (&["--of"], usize::MAX),
     };
-    let (words, vals) = split_flags("channel", rest, flags, names)?;
+    let (words, vals) = split_flags("channel", &rest, flags, names)?;
     let number = |flag: &str| match vals.get(flag) {
         Some(raw) => parse_pos_int("channel", flag, raw),
         None => Ok(0),
@@ -1403,7 +1420,11 @@ fn run_channel(args: &[String]) -> Result<(), CliErr> {
         }
         ("pin", 1..) => {
             req.n = number("--remove")?;
-            if req.n == 0 {
+            if req.n > 0 {
+                if !more.is_empty() || vals.contains_key("--replace") {
+                    return Err(exit_usage("huddle channel: --remove N takes no text; --replace N changes a pin"));
+                }
+            } else {
                 req.n = number("--replace")?;
                 req.text = optional_text(more)?;
                 if req.n > 0 && req.text.is_empty() {
@@ -1434,19 +1455,19 @@ fn run_say(args: &[String]) -> Result<(), CliErr> {
     })
 }
 
-/// A text that may be left out: from the arguments, or from stdin with "-".
-/// Reading stdin unasked could wait for good in an agent's shell.
+/// A text that may be left out. Reading stdin unasked could wait for good in an
+/// agent's shell.
 fn optional_text(parts: &[String]) -> Result<String, CliErr> {
     match parts {
         [] => Ok(String::new()),
         [empty] if empty.is_empty() => Ok(String::new()),
-        [dash] if dash == "-" => read_message_text(&[]),
         _ => read_message_text(parts),
     }
 }
 
+/// A text from the arguments, or from stdin when there are none or only "-".
 fn read_message_text(parts: &[String]) -> Result<String, CliErr> {
-    if !parts.is_empty() {
+    if !parts.is_empty() && !matches!(parts, [dash] if dash == "-") {
         return Ok(parts.join(" "));
     }
     if !util::is_stdin_tty() {

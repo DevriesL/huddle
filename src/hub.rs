@@ -5,7 +5,7 @@ use crate::backend::{
 use crate::command_layer::ActiveOp;
 use crate::config;
 use crate::ipc::{
-    get_bool, get_f64, get_opt_f64, get_opt_str, get_str, get_str_vec, put_bool, put_f64, put_opt_f64,
+    get_bool, get_f64, get_i64, get_opt_f64, get_opt_str, get_str, get_str_vec, put_bool, put_f64, put_i64, put_opt_f64,
     put_opt_str, put_str, put_str_vec,
     AgentRecord, AskArgs, AskResult, CloseResult, FromInfo, FromValue, HerdrEventArgs, InboxResult,
     LsResult,
@@ -283,6 +283,11 @@ fn read_mains_map(path: &Path) -> BTreeMap<String, MainMemoryEntry> {
     out
 }
 
+/// `DeliveryItem::turn` of news about a dialog, which the next news makes stale.
+pub(crate) const NEWS_DIALOG: i64 = 0;
+/// `DeliveryItem::turn` of news about no single turn.
+pub(crate) const NEWS: i64 = -1;
+
 #[derive(Clone)]
 pub(crate) struct DeliveryItem {
     id: String,
@@ -291,8 +296,10 @@ pub(crate) struct DeliveryItem {
     text: String,
     op_id: Option<String>,
     /// The agent whose tell or ask this is, or the subagent this notice is
-    /// about. Each has at most one message waiting for a given target.
+    /// about.
     pub(crate) sender: String,
+    /// The turn that a notice tells of.
+    turn: i64,
     /// The question id when this is an agent's ask.
     qid: String,
     /// Messages from agents and huddle's notices share one prompt with the others
@@ -302,8 +309,10 @@ pub(crate) struct DeliveryItem {
     queued: f64,
     /// News that starts no turn: it goes along with the next message that does.
     pub(crate) quiet: bool,
-    /// The swarm channel it was said in.
+    /// The swarm channel it was said in or is about.
     pub(crate) channel: String,
+    /// It arrives also when its target mutes that channel meanwhile.
+    pub(crate) despite_mute: bool,
     /// The channels that a turn it starts, or goes into, counts for.
     pub(crate) channels: Vec<String>,
 }
@@ -317,11 +326,13 @@ impl ToValue for DeliveryItem {
         put_str(&mut o, "text", &self.text);
         put_opt_str(&mut o, "op_id", &self.op_id);
         put_str(&mut o, "sender", &self.sender);
+        put_i64(&mut o, "turn", self.turn);
         put_str(&mut o, "qid", &self.qid);
         put_bool(&mut o, "together", self.together);
         put_f64(&mut o, "queued", self.queued);
         put_bool(&mut o, "quiet", self.quiet);
         put_str(&mut o, "channel", &self.channel);
+        put_bool(&mut o, "despite_mute", self.despite_mute);
         put_str_vec(&mut o, "channels", &self.channels);
         Value::Object(o)
     }
@@ -336,11 +347,13 @@ impl FromValue for DeliveryItem {
             text: get_str(o, "text"),
             op_id: get_opt_str(o, "op_id"),
             sender: get_str(o, "sender"),
+            turn: get_i64(o, "turn"),
             qid: get_str(o, "qid"),
             together: get_bool(o, "together"),
             queued: get_f64(o, "queued"),
             quiet: get_bool(o, "quiet"),
             channel: get_str(o, "channel"),
+            despite_mute: get_bool(o, "despite_mute"),
             channels: get_str_vec(o, "channels"),
         }
     }
@@ -599,11 +612,13 @@ pub(crate) fn new_delivery(
         text: text.to_string(),
         op_id,
         sender: String::new(),
+        turn: NEWS,
         qid: String::new(),
         together,
         queued: now_unix_f64(),
         quiet: false,
         channel: String::new(),
+        despite_mute: false,
         channels: Vec::new(),
     }
 }
@@ -1322,6 +1337,7 @@ impl Hub {
             return Err(HubError::refused(format!("invalid agent name {name:?}")));
         }
         let old_id = target.id.clone();
+        let _no_spawn = self.spawning.lock().unwrap();
         if new_id != old_id
             && !old_id.is_empty()
             && (!self.list_subs_in(&old_id, "").is_empty() || !self.swarm_agents(Some(&old_id)).is_empty())
@@ -1501,19 +1517,23 @@ impl Hub {
         self.enqueue_item(item, false).map(|_| ())
     }
 
-    /// Queues news of subagent `sub_id` for its parent. It takes the place of
-    /// the subagent's earlier news still waiting.
+    /// Queues news of subagent `sub_id`, or of a channel, for whoever hears of it:
+    /// how `turn` ended, `NEWS_DIALOG` or `NEWS`. What it said earlier stays, since
+    /// each may hold an answer; only a dialog still waiting to be told is stale.
     pub(crate) fn enqueue_sub_notice(
         self: &Arc<Self>,
         parent: &str,
         addr: &str,
         sub_id: &str,
+        turn: i64,
         text: &str,
     ) -> Result<(), String> {
+        self.withdraw_waiting(parent, sub_id, Some(NEWS_DIALOG));
         let mut item = new_delivery(parent, addr, text, None, true);
         item.sender = sub_id.to_string();
+        item.turn = turn;
         item.channels = self.turn_channels(sub_id);
-        self.enqueue_item(item, true).map(|_| ())
+        self.enqueue_all(vec![item])
     }
 
     /// Queues items for several agents as one change of the queue file. Each is
@@ -1553,22 +1573,49 @@ impl Hub {
         items.filter(|i| !i.quiet).flat_map(|i| i.channels.iter().cloned()).collect()
     }
 
-    /// Drops what waits for `target_id`: everything, or what was said in `channel`.
-    pub(crate) fn drop_waiting(&self, target_id: &str, channel: Option<&str>) {
+    /// Takes the items that wait for `target_id` and that `which` names off its
+    /// queue. What is being typed in stays.
+    pub(crate) fn drop_waiting(
+        &self,
+        target_id: &str,
+        which: impl Fn(&DeliveryItem) -> bool,
+    ) -> Vec<DeliveryItem> {
         let mut qs = self.q_mu.lock().unwrap();
         let Some(tq) = qs.queues.get_mut(target_id) else {
-            return;
+            return Vec::new();
         };
-        let n = tq.items.len();
-        let sending = tq.sending.clone();
-        tq.items
-            .retain(|i| sending.contains(&i.id) || channel.is_some_and(|c| i.channel != c));
-        if tq.items.len() == n {
-            return;
+        let sending = &tq.sending;
+        let (dropped, kept): (Vec<_>, Vec<_>) =
+            tq.items.drain(..).partition(|i| !sending.contains(&i.id) && which(i));
+        tq.items = kept.into();
+        if dropped.is_empty() {
+            return dropped;
         }
         tq.wake.notify();
         if let Err(e) = self.persist_deliveries_locked(&qs) {
             (self.log)(&format!("persist deliveries of {target_id} failed: {e}"));
+        }
+        dropped
+    }
+
+    /// Withdraws the news of `sender` still waiting for `target_id`: that of one
+    /// turn and of a dialog, or all of it.
+    pub(crate) fn withdraw_waiting(&self, target_id: &str, sender: &str, turn: Option<i64>) {
+        self.drop_waiting(target_id, |i| {
+            i.sender == sender && turn.is_none_or(|n| i.turn == n || i.turn == NEWS_DIALOG)
+        });
+    }
+
+    /// The news of `ids` waiting for `from`, which is gone, goes to `to`.
+    pub(crate) fn pass_on_news(self: &Arc<Self>, from: &str, to: &str, ids: &[String]) {
+        let mut items = self.drop_waiting(from, |i| ids.contains(&i.sender));
+        let addr = self.current_addr_for_target(to, "");
+        for i in &mut items {
+            i.target_id = to.to_string();
+            i.target_addr = addr.clone();
+        }
+        if let Err(e) = self.enqueue_all(items) {
+            (self.log)(&format!("pass the news of {from} on failed: {e}"));
         }
     }
 
@@ -1589,22 +1636,6 @@ impl Hub {
         batch_text(&news, None)
     }
 
-    /// Withdraws the message from `sender` still waiting for `target_id`.
-    pub(crate) fn withdraw_waiting(&self, target_id: &str, sender: &str) {
-        let mut qs = self.q_mu.lock().unwrap();
-        let Some(tq) = qs.queues.get_mut(target_id) else {
-            return;
-        };
-        let Some(i) = tq.waiting_from(sender) else {
-            return;
-        };
-        let old = tq.items.remove(i).unwrap();
-        tq.wake.notify();
-        if let Err(e) = self.persist_deliveries_locked(&qs) {
-            (self.log)(&format!("persist deliveries after withdrawing {} failed: {e}", old.id));
-        }
-    }
-
     /// The line every huddle command of an agent ends with while messages
     /// wait for it, empty when none do.
     pub fn inbox_notice(&self, from: &FromInfo) -> String {
@@ -1621,6 +1652,24 @@ impl Hub {
             1 => "[huddle] 1 message waits for you until you are idle. Read it now: huddle inbox".to_string(),
             n => format!("[huddle] {n} messages wait for you until you are idle. Read them now: huddle inbox"),
         }
+    }
+
+    /// What `items` make of the turn of `id` that they start or go into: the
+    /// channels it counts for, and who asked for it. That is the main agent when
+    /// something it sent is among them. News of an agent that `id` started itself
+    /// belongs to the work `id` did for whoever started it.
+    fn made_by(&self, id: &str, items: &[DeliveryItem]) -> (Vec<String>, Vec<String>) {
+        let main = crate::subagents::main_of(id);
+        let (mut channels, mut asked) = (Vec::new(), Vec::new());
+        for i in items.iter().filter(|i| !i.quiet) {
+            crate::swarm::add(&mut channels, &i.channels);
+            if i.sender == main {
+                crate::swarm::add(&mut asked, &[main.to_string()]);
+            } else if i.sender.contains('/') {
+                crate::swarm::add(&mut asked, &[self.parent_now(id, main)]);
+            }
+        }
+        (channels, asked)
     }
 
     /// Takes the messages waiting for the caller off its queue and returns
@@ -1649,8 +1698,8 @@ impl Hub {
             }
             taken
         };
-        let counts: Vec<String> = taken.iter().flat_map(|i| i.channels.iter().cloned()).collect();
-        self.turn_counts_also(&caller.id, &counts);
+        let (counts, asked) = self.made_by(&caller.id, &taken);
+        self.turn_counts_also(&caller.id, &counts, &asked);
         let ids: Vec<&str> = taken.iter().map(|i| i.id.as_str()).collect();
         (self.log)(&format!("taken id={} to={} by huddle inbox", ids.join(","), caller.id));
         Ok(InboxResult {
@@ -2151,26 +2200,11 @@ impl Hub {
         };
         let mut ids = Vec::new();
         let mut text = String::new();
-        // Whose turn it is: the main agent's when a message of its own is among them,
-        // and with news of an agent it started itself, that of whoever it did that
-        // work for.
-        let main = crate::subagents::main_of(&sub.id);
-        let starter = {
-            let qs = self.q_mu.lock().unwrap();
-            let items = qs.queues.get(&item.target_id).into_iter().flat_map(|tq| tq.items.iter());
-            let from: Vec<&str> = items.filter(|i| !i.quiet).map(|i| i.sender.as_str()).collect();
-            if from.contains(&main) {
-                Some(main.to_string())
-            } else {
-                from.iter().any(|s| s.contains('/')).then(String::new)
-            }
-        };
-        let starter = match starter {
-            Some(s) if s.is_empty() => self.parent_now(&sub.id, &sub.parent),
-            Some(s) => s,
-            None => String::new(),
-        };
-        let woken = self.wake_sub(&sub, &starter, || {
+        // One that works alone hears from nobody but its main agent.
+        let alone = self.swarm_of(&sub.id).is_none();
+        let starter = if alone { crate::subagents::main_of(&sub.id) } else { "" };
+        let mut before_it = None;
+        let woken = self.wake_sub(&sub, starter, || {
             let batch = self.take_batch(&item.target_id);
             // The one this was about may be gone, with a request from a desktop
             // app next: that follows its turn itself.
@@ -2178,14 +2212,9 @@ impl Hub {
                 return None;
             }
             ids = batch.iter().map(|i| i.id.clone()).collect();
-            let mut counts: Vec<String> = Vec::new();
-            for c in batch.iter().flat_map(|i| i.channels.iter()) {
-                if !counts.contains(c) {
-                    counts.push(c.clone());
-                }
-            }
-            self.turn_counts_for(&sub.id, counts);
-            text = format!("{}{}", self.wake_note(&sub.id, &starter), batch_text(&batch, None));
+            let (counts, asked) = self.made_by(&sub.id, &batch);
+            before_it = self.turn_counts_for(&sub.id, counts, asked);
+            text = format!("{}{}", self.wake_note(&sub.id), batch_text(&batch, None));
             Some(text.clone())
         });
         let shown = matches!(woken, Woken::Failed(_))
@@ -2201,6 +2230,10 @@ impl Hub {
                 item.target_id
             ));
             return Woken::Started(ids);
+        }
+        // The turn before is still the last one.
+        if let Some((counts, asked)) = before_it {
+            self.turn_counts_for(&sub.id, counts, asked);
         }
         if let Woken::Busy = woken {
             if let Some(tq) = self.q_mu.lock().unwrap().queues.get_mut(&item.target_id) {
@@ -2317,7 +2350,7 @@ impl Hub {
         self.sync_and_adopt().map_err(HubError::Internal)?;
         let caller = self.resolve_caller(from);
         if let Some(c) = caller.as_ref().filter(|c| c.tier == "sub") {
-            return self.tell_in_swarm(c, &args.to, &args.text);
+            return self.tell_in_swarm(c, &args);
         }
         let scope = self.caller_scope(from, caller.as_ref());
         let target = self.resolve_main_in_scope(&args.to, &scope);
@@ -2329,7 +2362,7 @@ impl Hub {
                         args.to, sub.id
                     )));
                 }
-                return self.tell_sub(c, &sub, &args.text);
+                return self.tell_sub(c, &sub, &args);
             }
         }
         let target = target?;
@@ -2831,11 +2864,9 @@ impl Hub {
             self.finalize_sub_turn_on_close(&target.id, "The subagent was destroyed.");
             // The parent closing it needs no news of it any more.
             if let Some(ref c) = caller {
-                self.withdraw_waiting(&c.id, &target.id);
+                self.withdraw_waiting(&c.id, &target.id, None);
+                self.seen_by(&target.id, None, &c.id);
             }
-        }
-        if let Some(ref c) = caller {
-            self.seen_by(&target.id, &c.id);
         }
         let left = self.leave_swarm(&target.id, "was destroyed");
         self.kill_and_remove(&target.terminal)
@@ -3290,7 +3321,7 @@ mod tests {
     }
 
     #[test]
-    fn sub_notices_keep_one_waiting_and_withdraw_spares_in_flight() {
+    fn sub_notices_add_up_and_withdraw_spares_in_flight() {
         // Stopped, so delivery workers leave the queue alone.
         let hub = Hub::new(
             FakeBackend::new(vec![]),
@@ -3308,20 +3339,23 @@ mod tests {
             let qs = hub.q_mu.lock().unwrap();
             qs.queues["dev"].items.iter().map(|i| i.text.clone()).collect()
         };
-        hub.enqueue_sub_notice("dev", "t1", "dev/a", "a blocked").unwrap();
-        hub.enqueue_sub_notice("dev", "t1", "dev/b", "b done").unwrap();
-        hub.enqueue_sub_notice("dev", "t1", "dev/a", "a done").unwrap();
-        assert_eq!(texts(&hub), ["a done", "b done"]);
+        hub.enqueue_sub_notice("dev", "t1", "dev/a", 1, "a one").unwrap();
+        hub.enqueue_sub_notice("dev", "t1", "dev/a", NEWS_DIALOG, "a blocked").unwrap();
+        hub.enqueue_sub_notice("dev", "t1", "dev/b", 1, "b done").unwrap();
+        hub.enqueue_sub_notice("dev", "t1", "dev/a", 2, "a two").unwrap();
+        assert_eq!(texts(&hub), ["a one", "b done", "a two"], "only the dialog is stale");
         {
             let mut qs = hub.q_mu.lock().unwrap();
             let tq = qs.queues.get_mut("dev").unwrap();
             tq.sending = vec![tq.items[0].id.clone()];
         }
-        hub.withdraw_waiting("dev", "dev/a");
-        assert_eq!(texts(&hub), ["a done", "b done"], "a notice being typed in stays");
+        hub.withdraw_waiting("dev", "dev/a", None);
+        assert_eq!(texts(&hub), ["a one", "b done"], "a notice being typed in stays");
         hub.q_mu.lock().unwrap().queues.get_mut("dev").unwrap().sending.clear();
-        hub.withdraw_waiting("other", "dev/a");
-        hub.withdraw_waiting("dev", "dev/a");
+        hub.withdraw_waiting("other", "dev/a", None);
+        hub.withdraw_waiting("dev", "dev/a", Some(2));
+        assert_eq!(texts(&hub), ["a one", "b done"]);
+        hub.withdraw_waiting("dev", "dev/a", Some(1));
         assert_eq!(texts(&hub), ["b done"]);
     }
 

@@ -130,7 +130,8 @@ huddle update
   汇报，事情做完就归档频道，成员和它们知道的东西都还在。swarm 在后台有自己的 herdr
   session，不会占满你的侧边栏，主 agent 也能照常跟你说话。想看时用 `huddle channel` 和
   `herdr session attach <session>`。它需要 herdr，在 herdr-app 里工作时也一样。主 agent
-  重启后，用原来的名字就能接回来；`huddle destroy --all <主 agent>` 才会彻底结束它。
+  重启后，用原来的名字就能接回来；`huddle destroy --all <主 agent>` 才会彻底结束它，连同
+  这个主 agent 的其他子 agent。
 - **消息不会打断你。** 发给某个 agent 的消息会等它空下来、并且你没在它的输入框里打字时
   才送进去。agent 长时间忙着时，只要运行 huddle 命令就会得知有消息在等，可以用
   `huddle inbox` 马上读到。
@@ -172,7 +173,7 @@ huddle peers                   # 本 session 的主 agent（在 herdr-app 和 he
 huddle rename api-claude auth  # 给主 agent 改个更好懂的名字
 huddle channel                 # 各主 agent 打开的频道，以及每个 swarm 的 herdr session
 huddle channel rows            # 看其中一个：目标、置顶、成员、说过的话
-huddle destroy --all api-claude   # 彻底结束某个主 agent 的所有后台 agent
+huddle destroy --all api-claude   # 彻底结束某个主 agent 的所有子 agent
 huddle doctor                  # 检查安装、后台服务、CLI 版本和登录状态
 huddle status                  # huddle 的后台服务
 huddle update                  # 下载并安装最新的 release
@@ -206,6 +207,8 @@ agent 所用 CLI 自己的对话记录里读出它的回复。沙箱连不到这
   或对外的操作先来问你。
 - 你从桌面应用发出的就算你本人，包括替 agent 回答权限确认、关掉 agent。只接上你自己在用
   的应用。
+- huddle 靠命令所在的环境区分你的终端和 agent 的终端，不靠密钥。这能避免 agent 误以你的
+  身份行事，但拦不住以你的账户运行、又存心这么做的程序。
 - 子 agent 的操作由它的 CLI 自己的审查机制把关：Claude Code 的 auto 模式、Codex 的自动
   审查、Grok、Qoder CLI 和 Antigravity 的 auto 模式。Kimi 没有审查机制，敏感操作前会
   先问。想换一种运行方式，修改 profile 的参数即可。

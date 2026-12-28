@@ -156,7 +156,8 @@ install need a restart.
   sidebar stays yours, and your main agent can keep talking to you. Look in with
   `huddle channel` and `herdr session attach <session>`. It needs herdr, also
   when you work in herdr-app, and survives a restart of its main agent, which
-  gets it back with its name; `huddle destroy --all <main agent>` ends it.
+  gets it back with its name; `huddle destroy --all <main agent>` ends it, with
+  every other subagent of that main agent.
 - **Messages never interrupt you.** A message for an agent waits until it is
   free and you are not typing into it. An agent busy for a long time hears
   of what waits whenever it runs a huddle command, and can read it at once
@@ -206,7 +207,7 @@ huddle peers                   # main agents in this session (every session when
 huddle rename api-claude auth  # give a main agent a better name
 huddle channel                 # the channels your main agents have open, and the herdr session of each swarm
 huddle channel rows            # one of them: goal, pins, agents, what was said
-huddle destroy --all api-claude   # end all background agents of a main agent for good
+huddle destroy --all api-claude   # end all subagents of a main agent for good
 huddle doctor                  # check the install, the service, CLI versions and logins
 huddle status                  # huddle's background service
 huddle update                  # download and install the latest release
@@ -248,6 +249,9 @@ agents use the `huddle` command.
 - What you send from a desktop app counts as you, including answering an
   agent's permission prompt or closing an agent. Connect only apps you use
   yourself.
+- huddle tells your terminal from an agent's by the environment of the command,
+  not by a secret. This keeps agents from acting as you by mistake. It does not
+  stop a program that runs under your account and sets out to do so.
 - A subagent's actions are checked by its CLI's own reviewer: Claude Code's
   auto mode, Codex's auto-review, Grok's, Qoder CLI's and Antigravity's auto
   mode. Kimi has no reviewer; it asks before sensitive actions. Change a

@@ -225,14 +225,18 @@ channel that has one. It hears:
 
 - of a channel with a goal, each on its own, once that channel is quiet: nobody
   works for it and no message about it waits. It then gets the final message of
-  the last turn that each agent it started itself did for that channel;
-  `huddle result NAME N` shows an earlier one. Quiet does not mean finished:
-  they may have stopped for want of an answer;
+  the last turn that each agent it started itself did for that channel, and that
+  of any other agent that answered what it said there; `huddle result NAME N`
+  shows an earlier one. Quiet does not mean finished: they may have stopped for
+  want of an answer;
 - at once, when one of the agents it started sends it a message with `huddle
   tell main`, is blocked at a dialog, or exits.
 
+In a channel without a goal nobody's final message comes to it; `huddle channel
+NAME` shows what they say there.
+
 `peek`, `result`, `answer`, `steer`, `stop` and `destroy` reach every agent by
-its name. `huddle ls` lists the subagents that are in no channel.
+its name. `huddle ls` lists only the subagents that are not in the swarm.
 
 **In a swarm:**
 
@@ -250,7 +254,7 @@ huddle channel leave wal
 huddle channel archive wal          # unarchive opens it again
 ```
 
-A goal or a pin given as `-` is read from stdin:
+A text given as `-` is read from stdin:
 `huddle channel pin rows - <<'EOF' ... EOF`.
 
 - A channel with a goal keeps its agents until the main agent archives it. They

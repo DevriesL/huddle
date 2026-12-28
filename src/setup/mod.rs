@@ -1632,11 +1632,13 @@ pub fn plan_uninstall(env: &Env, purge: bool) -> PlanResult {
     // Swarms run on without the daemon, out of sight.
     let swarms = swarm::saved_sessions(&env.config_dir.join("swarms"));
     if !swarms.is_empty() {
-        let names: Vec<&str> = swarms.iter().map(|(_, s)| s.as_str()).collect();
-        res.push(
-            format!("end the swarms and the agents in them (herdr sessions {})", names.join(", ")),
-            StepAction::EndSwarms(swarms),
-        );
+        let live: Vec<&str> = swarms.iter().map(|(_, s)| s.as_str()).filter(|s| !s.is_empty()).collect();
+        let what = if live.is_empty() {
+            "remove the channels of your main agents".to_string()
+        } else {
+            format!("end the swarms and the agents in them (herdr sessions {})", live.join(", "))
+        };
+        res.push(what, StepAction::EndSwarms(swarms));
     }
 
     // 3. herdr plugin unlink
@@ -1900,7 +1902,7 @@ fn execute_action(env: &Env, action: StepAction) -> Result<Option<String>, Strin
         StepAction::UninstallService => service::uninstall_service(env),
         StepAction::EndSwarms(swarms) => {
             for (dir, session) in swarms {
-                if let Some(bin) = env.find_herdr() {
+                if let Some(bin) = env.find_herdr().filter(|_| !session.is_empty()) {
                     crate::backend::herdr::end_session(&bin, &session).map_err(|e| e.to_string())?;
                 }
                 fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
