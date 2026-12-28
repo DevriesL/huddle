@@ -616,14 +616,25 @@ fn login_shell() -> Option<String> {
     Path::new(&shell).is_file().then_some(shell)
 }
 
+/// Where the server of a session started by huddle writes its errors.
+fn session_log(session: &str) -> Option<PathBuf> {
+    Some(paths::runtime_dir().ok()?.join(format!("herdr-{session}.log")))
+}
+
 /// Starts herdr session `session` as a server without a window and waits until
 /// it answers. It outlives the daemon.
 pub fn start_session(bin: &Path, session: &str) -> Result<(), BackendError> {
+    // Kept in a file: a pipe would break the server once nobody reads it.
+    let log = session_log(session);
+    let errors = log
+        .as_ref()
+        .and_then(|p| std::fs::File::create(p).ok())
+        .map_or_else(Stdio::null, Stdio::from);
     let mut cmd = Command::new(bin);
     cmd.args(["--session", session, "server"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(errors);
     for (key, _) in std::env::vars_os() {
         if key.to_str().is_some_and(names_a_session) {
             cmd.env_remove(key);
@@ -668,9 +679,15 @@ pub fn start_session(bin: &Path, session: &str) -> Result<(), BackendError> {
         if ended.is_some() || Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
+            let said = log.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
             return Err(BackendError::Other(format!(
-                "herdr session {session} did not start{}",
-                ended.map(|s| format!(" ({s})")).unwrap_or_default()
+                "herdr session {session} did not start{}{}",
+                ended.map(|s| format!(" ({s})")).unwrap_or_default(),
+                if said.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(":\n{}", adapters::excerpt(&said, 8))
+                }
             )));
         }
         thread::sleep(Duration::from_millis(100));
@@ -689,6 +706,9 @@ pub fn end_session(bin: &Path, name: &str) -> Result<(), BackendError> {
         }
     };
     let _ = run("stop");
+    if let Some(log) = session_log(name) {
+        let _ = std::fs::remove_file(log);
+    }
     // The server may still be ending; only a stopped session can be deleted.
     let mut last = String::new();
     for _ in 0..25 {

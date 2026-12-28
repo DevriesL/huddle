@@ -165,6 +165,11 @@ def grow():
     huddle("idx", "spawn", "claude", "-n", "redis", "--no-wait", text="!sleep 1")
     welcome = got("redis", "Your task, from idx")
     assert "- idx started gc (Claude Code): garbage collection" in welcome, welcome
+    assert "With you in this swarm:\n- idx (Claude Code): indexes\n- gc (Claude Code): garbage collection\n" in welcome, welcome
+    assert f"How you reach each other: section Swarms in {ROOT}/skills/huddle/SKILL.md" in welcome, welcome
+    formed = next(n for n in notes("idx", "ran") if "huddle spawn claude -n gc" in n)
+    assert "You are in swarm idx with it now." in formed and "- gc (Claude Code): garbage collection" in formed, formed
+    assert "section Swarms in" in formed, formed
     wait("gc idle", lambda: states("idx").get("gc") == "idle")
     huddle("gc", "tell", "redis", text="!sleep 8")
     wait("redis works", lambda: states("idx")["redis"] == "working")
@@ -337,7 +342,10 @@ def formed():
     huddle("boss", "swarm", "new", "api", "ship v3")
     for n in ("one", "two"):
         huddle("boss", "spawn", "claude", "-n", n, "--in", "api", "--no-wait", text=f"!sleep 2\n!answer {n} is done")
-    assert "Its goal, from boss:\nship v3" in got("two", "Your task, from boss")
+    both = got("one", "Your task, from boss"), got("two", "Your task, from boss")
+    assert "Its goal, from boss:\nship v3" in both[1], both
+    # Started one right after the other, each knows of the other.
+    assert "- two (Claude Code): !sleep 2 !answer two is done" in both[0] and "- one (" in both[1], both
     huddle("boss", "spawn", "claude", "-n", "idx", text="!answer hello")
     huddle("boss", "swarm", "add", "api", "idx")
     assert "You are in swarm api" in got("idx", "You are in swarm api")

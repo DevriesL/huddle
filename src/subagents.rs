@@ -10,6 +10,7 @@ use crate::ipc::{
     AgentRecord, AnswerArgs, AnswerResult, FromInfo, PeekArgs, PeekResult, ResultArgs,
     ResultResponse, SendArgs, SpawnArgs, SteerArgs, TurnInfo, TurnOutcome, WaitArgs,
 };
+use crate::messages::collapse_excerpt;
 use crate::paths;
 use crate::transcript;
 use crate::util::{atomic_write_private, new_uuid_v4, now_unix_f64, random_hex, sha1_hex_8};
@@ -64,15 +65,24 @@ pub fn main_identity(agent_id: &str, cwd: &str) -> String {
     )
 }
 
-pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str) -> String {
+/// `swarm` is the one the subagent starts in, if any.
+pub fn sub_identity(sub_id: &str, parent: &str, cwd: &str, swarm: Option<&str>) -> String {
+    let (name, parent) = (short_name(sub_id), short_name(parent));
+    if let Some(swarm) = swarm {
+        return format!(
+            "You are '{name}', one of the agents in huddle swarm '{swarm}', working in {cwd}. You and the others \
+             in it can talk to each other through huddle. '{parent}' started you: when a turn that it started ends, \
+             your final message is handed back to it verbatim, so end the turn with the complete answer or report it \
+             needs. You cannot ask your user anything; if something blocks you, explain it in your final message. A \
+             message that begins with [huddle] comes through huddle."
+        );
+    }
     format!(
-        "You are '{}', a huddle subagent working for '{}' in {cwd}. When a turn that it started ends, your final \
+        "You are '{name}', a huddle subagent working for '{parent}' in {cwd}. When a turn that it started ends, your final \
          message is handed back to it verbatim, so end the turn with the complete answer or report it needs. \
          You cannot ask your user anything; if something blocks you, explain it in your final message. You can \
          start agents yourself with huddle; they and you then form a swarm and can talk to each other. The huddle \
          skill explains how. A message that begins with [huddle] comes through huddle.",
-        short_name(sub_id),
-        short_name(parent),
     )
 }
 
@@ -461,7 +471,6 @@ pub(crate) enum Woken {
 const ORIGIN_MESSAGE: &str = "message";
 
 struct SpawnParams {
-    description: String,
     backend_kind: String,
     session: String,
     workspace_id: String,
@@ -613,21 +622,28 @@ impl Hub {
         }
 
         // From here on nothing is refused for its arguments.
+        let alone = caller.tier == "sub" && self.swarm_of(&caller.id).is_none();
+        let desc = args.description.as_deref().unwrap_or("").trim().to_string();
         let swarm = self.swarm_for_spawn(&caller, wanted)?;
-        let seat = match swarm {
-            Some(ref s) => Some(self.take_seat(s, &sub_id, &caller.id)?),
+        let session_of_swarm = match swarm {
+            Some(ref s) => {
+                let about = if desc.is_empty() { collapse_excerpt(&args.prompt, 120) } else { desc.clone() };
+                Some(self.take_seat(s, &sub_id, &caller.id, &profile.kind, &about)?)
+            }
             None => None,
         };
-        let session_of_swarm = seat;
+        // An agent whose swarm forms now learns of it here.
+        let news = match swarm {
+            Some(ref s) if alone => Some(format!(
+                "You are in swarm {s} with it now.\n{}",
+                self.company(s, &caller.id)
+            )),
+            Some(ref s) => Some(format!("It is in swarm {s}.")),
+            None => None,
+        };
 
         let trusted = is_folder_owned_by_parent(&cwd, &caller.cwd, &caller.project);
-        let desc = args
-            .description
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let identity = sub_identity(&sub_id, &caller.id, &cwd);
+        let identity = sub_identity(&sub_id, &caller.id, &cwd, swarm.as_deref());
 
         let (session_id, marker_line) = if adapters::uses_session_id(&profile.kind) {
             (new_uuid_v4(), String::new())
@@ -698,7 +714,7 @@ impl Hub {
         labels.insert(LABEL_KIND.to_string(), profile.kind.clone());
         labels.insert(LABEL_PROFILE.to_string(), profile.name.clone());
         labels.insert(LABEL_PROJECT.to_string(), caller.project.clone());
-        labels.insert(LABEL_DESCRIPTION.to_string(), desc.clone());
+        labels.insert(LABEL_DESCRIPTION.to_string(), desc);
         labels.insert(LABEL_DOING.to_string(), String::new());
         if backend_kind == KIND_HERDR {
             if !parent_pane.is_empty() {
@@ -769,7 +785,6 @@ impl Hub {
         let hub = Arc::clone(self);
         let at_bg = Arc::clone(&at);
         let sp = SpawnParams {
-            description: desc,
             backend_kind,
             session,
             workspace_id: workspace,
@@ -799,18 +814,25 @@ impl Hub {
                 turn: 1,
                 status: "queued".to_string(),
                 took: None,
-                note: swarm.map(|s| format!("It is in swarm {s}.")),
+                note: news,
                 text: None,
                 screen: None,
                 exit_code: EXIT_DONE,
             });
         }
-        self.wait_on_active_turn(
+        let mut out = self.wait_on_active_turn(
             &at,
             waiter.unwrap(),
             args.timeout_seconds.unwrap_or(0.0),
             cancel,
-        )
+        )?;
+        if let Some(news) = news.filter(|_| alone) {
+            out.note = Some(match out.note {
+                Some(n) => format!("{n} {news}"),
+                None => news,
+            });
+        }
+        Ok(out)
     }
 
     fn run_spawn_and_follow(self: Arc<Self>, at: Arc<ActiveTurn>, mut sp: SpawnParams) {
@@ -900,7 +922,7 @@ impl Hub {
             }
         }
 
-        let prompt = match self.seat_taken(&at.sub_id, &addr, &sp.description) {
+        let prompt = match self.seat_taken(&at.sub_id, &addr) {
             Some(welcome) => format!(
                 "{welcome}\n\nYour task, from {}:\n\n{}",
                 short_name(&at.parent),

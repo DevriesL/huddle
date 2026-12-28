@@ -79,7 +79,7 @@ pub fn format_reply_notice(
     )
 }
 
-fn collapse_excerpt(s: &str, max_chars: usize) -> String {
+pub fn collapse_excerpt(s: &str, max_chars: usize) -> String {
     let mut collapsed = String::new();
     for word in s.split_whitespace() {
         if !collapsed.is_empty() {

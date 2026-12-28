@@ -194,6 +194,9 @@ huddle swarm close storage          # end it with every agent in it
 - The goal is optional. Whoever formed the swarm and the main agent can set
   it. Every agent gets it when it starts, and gets a changed one even with
   every channel muted.
+- An agent that starts is also told who is in the swarm and what each is
+  there for: its charter, or the `-d` it was started with, or the beginning of
+  its prompt.
 - Whoever starts an agent gets its answers and its dialogs. When that agent
   ends, whoever started it takes over the agents it had started.
 - Limits (your user can change them): 4 swarms, 32 agents in each.

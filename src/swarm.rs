@@ -8,6 +8,7 @@ use crate::config;
 use crate::hub::{short_name, trim_cap, DeliveryItem, Hub, HubError, LABEL_PARENT};
 use crate::ipc::*;
 use crate::messages::display_name;
+use crate::paths;
 use crate::subagents::{is_valid_sub_name, TurnWaiter, CLI_ENDED_EVERY, SESSION_DOWN};
 use crate::transcript;
 use crate::util::{atomic_write_private, now_unix_f64};
@@ -53,6 +54,9 @@ struct Member {
     addr: String,
     /// False while its CLI starts.
     ready: bool,
+    kind: String,
+    /// What it was started for, as the others are told.
+    about: String,
 }
 
 #[derive(Default)]
@@ -131,6 +135,8 @@ impl Swarm {
             put_str(&mut o, "parent", &m.parent);
             put_str(&mut o, "addr", &m.addr);
             put_bool(&mut o, "ready", m.ready);
+            put_str(&mut o, "kind", &m.kind);
+            put_str(&mut o, "about", &m.about);
             o
         });
         o.insert("members".into(), members);
@@ -190,6 +196,8 @@ impl Swarm {
                 parent: get_str(m, "parent"),
                 addr: get_str(m, "addr"),
                 ready: get_bool(m, "ready"),
+                kind: get_str(m, "kind"),
+                about: get_str(m, "about"),
             }),
             channels: channels.into_iter().collect(),
             ..Default::default()
@@ -479,8 +487,39 @@ impl Hub {
         self.deliver_all(to.iter().map(|m| self.queue_for(m, GENERAL, true, text)).collect());
     }
 
-    /// What an agent coming into a swarm is told before its task.
-    fn welcome(&self, swarm: &str) -> String {
+    /// Who is in `swarm` with agent `id`, those still starting too, and where it
+    /// says how they reach each other. The file is named by its path: by name a
+    /// CLI may find an older copy of the skill.
+    pub(crate) fn company(&self, swarm: &str, id: &str) -> String {
+        let others: Vec<Member> = {
+            let swarms = self.swarms.lock().unwrap();
+            let all = swarms.get(swarm).map(|s| s.members.clone()).unwrap_or_default();
+            all.into_iter().filter(|m| m.id != id).collect()
+        };
+        let mut out = String::new();
+        if !others.is_empty() {
+            out.push_str("With you in this swarm:\n");
+        }
+        for m in &others {
+            let charter = self.agent_named(&m.id).map(|a| a.charter).unwrap_or_default();
+            let about = if charter.is_empty() { &m.about } else { &charter };
+            out.push_str(&format!("- {} ({})", short_name(&m.id), display_name(&m.kind)));
+            if !about.is_empty() {
+                out.push_str(&format!(": {about}"));
+            }
+            out.push('\n');
+        }
+        if let Some(dir) = paths::skill_dir() {
+            out.push_str(&format!(
+                "How you reach each other: section Swarms in {}",
+                dir.join("SKILL.md").display()
+            ));
+        }
+        out.trim_end().to_string()
+    }
+
+    /// What agent `id` is told when it comes into a swarm, before its task.
+    fn welcome(&self, swarm: &str, id: &str) -> String {
         let (goal, by) = {
             let swarms = self.swarms.lock().unwrap();
             let s = swarms.get(swarm);
@@ -489,6 +528,10 @@ impl Hub {
         let mut out = format!("[huddle] You are in swarm {swarm}.");
         if !goal.is_empty() {
             out.push_str(&format!("\n\nIts goal, from {}:\n{goal}", short_name(&by)));
+        }
+        let company = self.company(swarm, id);
+        if !company.is_empty() {
+            out.push_str(&format!("\n\n{company}"));
         }
         let recent = self.recent(swarm, GENERAL, RECENT);
         if !recent.is_empty() {
@@ -600,6 +643,8 @@ impl Hub {
             parent: caller.parent.clone(),
             addr: caller.terminal.clone(),
             ready: true,
+            kind: caller.kind.clone(),
+            about: caller.description.clone(),
         };
         self.with_swarm(&name, |s| s.enter(me));
         Ok(Some(name))
@@ -612,6 +657,8 @@ impl Hub {
         swarm: &str,
         id: &str,
         parent: &str,
+        kind: &str,
+        about: &str,
     ) -> Result<String, HubError> {
         let max = config::load().map_err(HubError::Internal)?.limits.max_swarm_agents;
         self.with_swarm(swarm, |s| {
@@ -630,6 +677,8 @@ impl Hub {
                 s.members.push(Member {
                     id: id.into(),
                     parent: parent.into(),
+                    kind: kind.into(),
+                    about: about.into(),
                     ..Default::default()
                 });
                 Ok(s.session.clone())
@@ -639,23 +688,23 @@ impl Hub {
 
     /// The CLI of agent `id` is ready for its task: it is in `general` from now on.
     /// Returns what it is told before that task.
-    pub(crate) fn seat_taken(self: &Arc<Self>, id: &str, addr: &str, what: &str) -> Option<String> {
+    pub(crate) fn seat_taken(self: &Arc<Self>, id: &str, addr: &str) -> Option<String> {
         let swarm = self.swarm_of(id)?;
-        let parent = self.with_swarm(&swarm, |s| {
+        let (parent, about) = self.with_swarm(&swarm, |s| {
             let i = s.members.iter().position(|m| m.id == id)?;
             let mut m = s.members.remove(i);
             m.addr = addr.into();
             m.ready = true;
-            let parent = m.parent.clone();
+            let known = (m.parent.clone(), m.about.clone());
             s.enter(m);
-            Some(parent)
+            Some(known)
         })??;
         // Whoever started it may have ended meanwhile.
         self.relabel(addr, &parent);
-        let what = if what.is_empty() { String::new() } else { format!(": {what}") };
-        let text = format!("{} started {}{what}", short_name(&parent), self.who(id));
+        let about = if about.is_empty() { about } else { format!(": {about}") };
+        let text = format!("{} started {}{about}", short_name(&parent), self.who(id));
         self.announce(&swarm, id, &text);
-        Some(self.welcome(&swarm))
+        Some(self.welcome(&swarm, id))
     }
 
     /// Whether agent `id` has a place in a swarm but was not ready for its task.
@@ -687,7 +736,7 @@ impl Hub {
         };
         for id in open {
             match self.agent_named(&id) {
-                Some(a) => drop(self.seat_taken(&id, &a.terminal, &a.description)),
+                Some(a) => drop(self.seat_taken(&id, &a.terminal)),
                 None => drop(self.leave_swarm(&id, "did not start")),
             }
         }
@@ -819,12 +868,14 @@ impl Hub {
             if let Some(s) = self.swarm_of(&sub.id) {
                 return Err(HubError::refused(format!("{n} is in swarm {s} already")));
             }
-            let welcome = self.welcome(&swarm);
+            let welcome = self.welcome(&swarm, &sub.id);
             let me = Member {
                 id: sub.id.clone(),
                 parent: c.id.clone(),
                 addr: sub.terminal.clone(),
                 ready: true,
+                kind: sub.kind.clone(),
+                about: sub.description.clone(),
             };
             let full = self.with_swarm(&swarm, |s| {
                 let full = s.members.len() as i64 >= max;
