@@ -1941,6 +1941,11 @@ impl Hub {
             if self.stop.load(Ordering::Relaxed) {
                 return DeliveryOutcome::Interrupted;
             }
+            // Its old address may be another agent's by now. Looked at before the
+            // queue, which `destroy_all` empties before the swarm goes.
+            let away = op_id.is_none()
+                && self.has_swarm(&item.target_id)
+                && self.agent_named(&item.target_id).is_none();
             // The agent took it with `huddle inbox`, or it was withdrawn or
             // replaced: the worker goes on with whatever waits now.
             let queued = self
@@ -1963,10 +1968,6 @@ impl Hub {
                 continue;
             }
 
-            // Its old address may be another agent's by now.
-            let away = op_id.is_none()
-                && self.has_swarm(&item.target_id)
-                && self.agent_named(&item.target_id).is_none();
             let addr = if away {
                 String::new()
             } else {

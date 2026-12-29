@@ -153,15 +153,15 @@ def daemon_pid():
 SERVER = []
 
 
-def main_agent():
+def main_agent(name="boss"):
     SERVER.append(subprocess.Popen(["herdr", "--session", "t", "server"], env={**ENV, "SHELL": "/bin/sh", "FAKE_LOG": str(SEEN)},
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True))
     wait("herdr", lambda: subprocess.run(["herdr", "--session", "t", "workspace", "list"], env=ENV, capture_output=True).returncode == 0)
     sh("herdr", "--session", "t", "workspace", "create", "--cwd", f"{T}/work", "--no-focus")
-    sh("herdr", "--session", "t", "agent", "start", "boss", "--kind", "claude", "--pane", "w1:p1", "--timeout", "30000")
+    sh("herdr", "--session", "t", "agent", "start", name, "--kind", "claude", "--pane", "w1:p1", "--timeout", "30000")
     sh("huddle", "agents")
     env = {**ENV, "HERDR_PANE_ID": "w1:p1", "HUDDLE_HERDR_SESSION": "t"}
-    sh("huddle", "me", "--name", "boss", "--doing", "testing", env=env)
+    sh("huddle", "me", "--name", name, "--doing", "testing", env=env)
 
 
 def work(ch="api", goal="ship v3", *names):
@@ -232,7 +232,7 @@ def channels():
     listed = huddle("one", "channel")
     assert "api  [2 agents]  goal: ship v3" in listed and "chat  [1 agent]" in listed and "general  [2 agents]  everyone" in listed, listed
     lobby = view("general", "one")
-    assert "- api: ship v3. In it: one, two" in lobby and "idle" not in lobby, lobby
+    assert re.search(r"- api: ship v3\. In it: (one, two|two, one)\n", lobby) and "idle" not in lobby, lobby
     huddle("one", "me", "--charter", "Knows the epoch rules", "--doing", "resting")
     v = view("api", "two")
     assert "- one (Claude Code): Knows the epoch rules [idle, context 41k tokens] now: resting" in v, v
@@ -675,6 +675,23 @@ def crash():
     report("api", 0, "on we go")
 
 
+def stranger():
+    work("api", "ship v3", "one")
+    step("herdr restarts, and another agent gets the pane of the main agent: it gets none of its messages")
+    address = pane("boss")
+    huddle(None, "tell", "boss", "!sleep 90")
+    got("main", "!sleep 90")
+    assert "It is working" in huddle("one", "tell", "main", "for the boss alone")
+    sh("herdr", "session", "stop", "t")
+    wait("boss gone", lambda: "gets these back" in huddle(None, "channel"))
+    sh("herdr", "session", "delete", "t")
+    main_agent("newcomer")
+    assert pane("newcomer") == address, (pane("newcomer"), address)
+    never("main", "for the boss alone", 4)
+    huddle(None, "destroy", "--all", "boss")
+    never("main", "for the boss alone", 8)
+
+
 def empty():
     step("channels without agents: uninstalling has no herdr session to end")
     huddle("boss", "channel", "new", "api", "--goal", "ship v3")
@@ -706,7 +723,7 @@ def many():
         print(f"  huddle {' '.join(cmd)}: {time.time() - t:.2f}s")
 
 
-PARTS = {f.__name__: f for f in (grow, channels, quiet, busy, reads, waits, finish, reach, life, apart, edges, crash, empty, many)}
+PARTS = {f.__name__: f for f in (grow, channels, quiet, busy, reads, waits, finish, reach, life, apart, edges, crash, stranger, empty, many)}
 
 
 def run_part(name):

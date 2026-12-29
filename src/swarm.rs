@@ -1043,6 +1043,12 @@ impl Hub {
     /// Ends every agent of a main agent and forgets its channels.
     fn destroy_all(self: &Arc<Self>, owner: &str) -> Result<Vec<String>, HubError> {
         let _no_spawn = self.spawning.lock().unwrap();
+        // One that is away has nothing to come back to, and its address may be
+        // another agent's by now. This comes before its swarm goes, after which its
+        // messages would be typed in there.
+        if self.has_swarm(owner) && self.agent_named(owner).is_none() {
+            self.drop_waiting(owner, |_| true);
+        }
         let s = self.swarms.lock().unwrap().remove(owner);
         let known = s.is_some();
         let s = s.unwrap_or_default();
